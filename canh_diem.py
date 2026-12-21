@@ -25,8 +25,10 @@ def _load_tele_token():
         try:
             with open(cfg_path, "r", encoding="utf-8") as f:
                 cfg = json.load(f)
-            if isinstance(cfg, dict) and cfg.get("TELE_TOKEN"):
-                return str(cfg["TELE_TOKEN"]).strip()
+            if isinstance(cfg, dict):
+                tok = cfg.get("TELE_TOKEN") or cfg.get("tele_token")
+                if tok:
+                    return str(tok).strip()
         except Exception:
             pass
     return "__TELE_TOKEN__"
@@ -125,7 +127,7 @@ MENU_KEYBOARD = {
         [{"text": "🧹 Xóa tin nhắn"}],
     ],
     "resize_keyboard": True,
-    "is_persistent": True,
+    "is_persistent": False,
     "one_time_keyboard": False,
 }
 
@@ -139,7 +141,7 @@ ADMIN_MENU_KEYBOARD = {
         [{"text": "🧹 Xóa tin nhắn"}, {"text": "🖥 Máy chủ"}],
     ],
     "resize_keyboard": True,
-    "is_persistent": True,
+    "is_persistent": False,
     "one_time_keyboard": False,
 }
 
@@ -1497,6 +1499,9 @@ def _xu_ly_users(cid):
             _BUSY_USERS.discard(cid)
 
 
+RESTART_MARKER = os.path.join(ROOT_DIR, ".restart_cid")
+
+
 def _xu_ly_restart(cid, next_offset=None):
     try:
         if next_offset:
@@ -1509,6 +1514,11 @@ def _xu_ly_restart(cid, next_offset=None):
             except Exception:
                 pass
         _gui_tele_rieng(cid, "🔄 Đang khởi động lại bot...")
+        try:
+            with open(RESTART_MARKER, "w", encoding="utf-8") as f:
+                f.write(str(cid))
+        except OSError:
+            pass
         time.sleep(0.5)
         with _USER_LOCK:
             os.chdir(ROOT_DIR)
@@ -1517,6 +1527,11 @@ def _xu_ly_restart(cid, next_offset=None):
             script_path = os.path.join(ROOT_DIR, os.path.basename(__file__))
             os.execv(sys.executable, [sys.executable, "-u", script_path])
     except Exception as e:
+        try:
+            if os.path.exists(RESTART_MARKER):
+                os.remove(RESTART_MARKER)
+        except OSError:
+            pass
         _gui_tele_rieng(cid, f"❌ Lỗi khởi động lại bot: {e}")
         with _BUSY_LOCK:
             _BUSY_USERS.discard(cid)
@@ -1630,6 +1645,7 @@ def lang_nghe_telegram():
                                 )
                             except Exception:
                                 pass
+                            _gui_tele_rieng(c, "🧹 Đã dọn tin nhắn.")
                         threading.Thread(target=_do_clear, daemon=True).start()
                     continue
 
@@ -1653,8 +1669,22 @@ def lang_nghe_telegram():
             time.sleep(5)
 
 
+def _bao_da_restart_neu_co():
+    if not os.path.exists(RESTART_MARKER):
+        return
+    try:
+        with open(RESTART_MARKER, "r", encoding="utf-8") as f:
+            rcid = f.read().strip()
+        os.remove(RESTART_MARKER)
+        if rcid:
+            _gui_tele_rieng(rcid, f"✅ Bot đã khởi động lại thành công! (PID {os.getpid()})")
+    except Exception as e:
+        print("Lỗi gửi thông báo sau restart:", e)
+
+
 if __name__ == "__main__":
     print("Bắt đầu canh Điểm + Lịch thi + TKB (Đa người dùng) + Nghe lệnh Telegram...")
+    threading.Thread(target=_bao_da_restart_neu_co, daemon=True).start()
     threading.Thread(target=_dong_bo_menu_lenh, daemon=True).start()
     threading.Thread(target=lang_nghe_telegram, daemon=True).start()
     lan_check_api = 0

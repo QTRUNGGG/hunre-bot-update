@@ -56,6 +56,7 @@ for k in vals:
     if k in new_txt:
         raise SystemExit(f"Chua thay the duoc {k}!")
 open(new_path, "w", encoding="utf-8").write(new_txt)
+open(os.path.expanduser("~/.restart_cid"), "w", encoding="utf-8").write(vals["__TELE_CHAT_ID__"])
 print("Nap cau hinh OK!")
 PYEOF
 
