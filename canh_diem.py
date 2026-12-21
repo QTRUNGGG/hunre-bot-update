@@ -3,6 +3,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import unicodedata
@@ -836,7 +837,11 @@ def xu_ly_lenh(cmd):
             "• /ping — Kiểm tra bot"
         )
         if str(TELE_CHAT_ID) == str(globals().get("ADMIN_CHAT_ID", "")):
-            msg += "\n• /may — Giám sát máy chủ Termux (Admin)"
+            msg += (
+                "\n• /may — Giám sát máy chủ Termux (Admin)"
+                "\n• /users — Danh sách user & trạng thái check (Admin)"
+                "\n• /restart — Khởi động lại bot từ xa (Admin)"
+            )
         gui_telegram(msg)
     elif cmd == "/check":
         kq = []
@@ -1111,6 +1116,8 @@ def _xu_ly_login(chat_id, username, password):
                     ct_cu = ADMIN_CHUONGTRINH_ID
                 users[cid] = {"user_id": uid, "chuongtrinh_id": ct_moi or ct_cu}
                 _luu_users(users)
+                _xoa_co_bao_mat_khau(udir)
+                _USER_STATUS[cid] = {"ok": True, "time": time.time(), "err": ""}
                 _gui_tele_rieng(
                     cid,
                     "✅ Đăng nhập thành công! Bot đã lưu cookie riêng và tự động gia hạn cho bạn.\n"
@@ -1144,11 +1151,12 @@ def _xu_ly_logout(cid):
             users = _doc_users()
             users.pop(cid, None)
             _luu_users(users)
+            _USER_STATUS.pop(cid, None)
             if cid == ADMIN_CHAT_ID:
                 for fname in (
                     "acc.json", "cookie.txt", "jwt.txt", "userid.txt",
                     FILE_DIEM, FILE_DIEM_CHU, FILE_LICHTHI, FILE_NHAC, FILE_HOCPHI,
-                    "tkb_cu.json", "nhac_tkb.json",
+                    "tkb_cu.json", "nhac_tkb.json", "auth_alert.txt",
                 ):
                     fpath = os.path.join(ROOT_DIR, fname)
                     if os.path.exists(fpath):
@@ -1191,6 +1199,7 @@ _LAST_CHECK_TIME = 0.0
 _LAST_CHECK_OK = 0
 _LAST_CHECK_ERR = 0
 _DA_BAO_PIN_YEU = False
+_USER_STATUS = {}
 
 
 def _fmt_uptime(sec):
@@ -1395,6 +1404,110 @@ def _canh_bao_pin_yeu():
         )
 
 
+def _la_loi_dang_nhap(err_text):
+    s = str(err_text or "").lower()
+    return ("dang nhap that bai" in s) or ("thieu .auth" in s)
+
+
+def _xoa_co_bao_mat_khau(udir):
+    p = os.path.join(udir, "auth_alert.txt")
+    if os.path.exists(p):
+        try:
+            os.remove(p)
+        except OSError:
+            pass
+
+
+def _bao_loi_mat_khau_neu_can(cid, udir, err_text):
+    if not _la_loi_dang_nhap(err_text):
+        return
+    p = os.path.join(udir, "auth_alert.txt")
+    now_ts = time.time()
+    last_ts = 0.0
+    if os.path.exists(p):
+        try:
+            with open(p, "r", encoding="utf-8") as f:
+                last_ts = float(f.read().strip() or 0)
+        except Exception:
+            last_ts = 0.0
+    if now_ts - last_ts < 24 * 3600:
+        return
+    try:
+        tmp = p + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(str(now_ts))
+            f.flush()
+        os.replace(tmp, p)
+    except OSError:
+        pass
+    _gui_tele_rieng(
+        cid,
+        "⚠️ Bot không đăng nhập được cổng HUNRE cho tài khoản của bạn.\n"
+        "Nếu bạn mới đổi mật khẩu cổng trường, vui lòng cập nhật lại bằng lệnh:\n"
+        "/login <mã_sv> <mật_khẩu_mới>\n"
+        "(Bot sẽ tự xóa tin nhắn chứa mật khẩu ngay lập tức)",
+    )
+
+
+def _lay_danh_sach_users():
+    ds = _tat_ca_users()
+    if not ds:
+        return "👥 Hiện chưa có user nào đăng nhập."
+    lines = [f"👥 DANH SÁCH USER ĐANG DÙNG ({len(ds)})", ""]
+    for i, (cid, u) in enumerate(ds.items(), 1):
+        acc = _doc_json_an_toan(os.path.join(u["dir"], "acc.json"), {})
+        msv = str(acc.get("username") or "?").strip()
+        tag = " [Admin]" if cid == ADMIN_CHAT_ID else ""
+        st = _USER_STATUS.get(cid)
+        if not st:
+            st_str = "⚪ Chưa check"
+        elif st.get("ok"):
+            gio = datetime.fromtimestamp(st["time"]).strftime("%H:%M")
+            st_str = f"🟢 OK ({gio})"
+        else:
+            gio = datetime.fromtimestamp(st["time"]).strftime("%H:%M")
+            err = str(st.get("err") or "Lỗi")[:60]
+            st_str = f"🔴 Lỗi ({gio}): {err}"
+        lines.append(f"{i}. {msv}{tag} | ID: {cid}")
+        lines.append(f"   {st_str}")
+    return "\n".join(lines)
+
+
+def _xu_ly_users(cid):
+    try:
+        _gui_tele_rieng(cid, _lay_danh_sach_users())
+    except Exception as e:
+        _gui_tele_rieng(cid, f"❌ Lỗi lấy danh sách user: {e}")
+    finally:
+        with _BUSY_LOCK:
+            _BUSY_USERS.discard(cid)
+
+
+def _xu_ly_restart(cid, next_offset=None):
+    try:
+        if next_offset:
+            try:
+                requests.get(
+                    f"https://api.telegram.org/bot{TELE_TOKEN}/getUpdates",
+                    params={"offset": next_offset, "timeout": 0},
+                    timeout=5,
+                )
+            except Exception:
+                pass
+        _gui_tele_rieng(cid, "🔄 Đang khởi động lại bot...")
+        time.sleep(0.5)
+        with _USER_LOCK:
+            os.chdir(ROOT_DIR)
+            sys.stdout.flush()
+            sys.stderr.flush()
+            script_path = os.path.join(ROOT_DIR, os.path.basename(__file__))
+            os.execv(sys.executable, [sys.executable, "-u", script_path])
+    except Exception as e:
+        _gui_tele_rieng(cid, f"❌ Lỗi khởi động lại bot: {e}")
+        with _BUSY_LOCK:
+            _BUSY_USERS.discard(cid)
+
+
 def _dong_bo_menu_lenh():
     user_cmds = [
         {"command": "tkb", "description": "TKB hôm nay & ngày mai"},
@@ -1413,6 +1526,8 @@ def _dong_bo_menu_lenh():
     ]
     admin_cmds = user_cmds + [
         {"command": "may", "description": "Giám sát máy chủ Termux (Admin)"},
+        {"command": "users", "description": "Danh sách user & trạng thái check (Admin)"},
+        {"command": "restart", "description": "Khởi động lại bot từ xa (Admin)"},
     ]
     try:
         requests.post(
@@ -1462,9 +1577,16 @@ def lang_nghe_telegram():
                 text = NUT_LENH.get(text, text)
                 cmd_head = text.split()[0].split("@")[0].lower()
 
-                if cmd_head == "/may" and cid == ADMIN_CHAT_ID:
-                    _bat_dau_tac_vu_user(cid, _xu_ly_may_chu, (cid,))
-                    continue
+                if cid == ADMIN_CHAT_ID:
+                    if cmd_head == "/may":
+                        _bat_dau_tac_vu_user(cid, _xu_ly_may_chu, (cid,))
+                        continue
+                    if cmd_head == "/users":
+                        _bat_dau_tac_vu_user(cid, _xu_ly_users, (cid,))
+                        continue
+                    if cmd_head == "/restart":
+                        _bat_dau_tac_vu_user(cid, _xu_ly_restart, (cid, offset))
+                        continue
 
                 if cmd_head == "/login":
                     _xoa_tin_nhan(cid, msg_id)
@@ -1530,7 +1652,7 @@ if __name__ == "__main__":
             ok_cnt, err_cnt = 0, 0
             for cid in ds_users:
                 try:
-                    with _chuyen_user(cid):
+                    with _chuyen_user(cid) as u_info:
                         if den_gio_api:
                             if cid != ADMIN_CHAT_ID and not CHUONGTRINH_ID:
                                 ct_moi = lay_chuongtrinh_id(USER_ID)
@@ -1541,7 +1663,7 @@ if __name__ == "__main__":
                                         users[cid]["chuongtrinh_id"] = ct_moi
                                         _luu_users(users)
                             kq_log = []
-                            user_co_loi = False
+                            ds_loi = []
                             for ten, fn in [
                                 ("Điểm", kiem_tra_diem),
                                 ("Lịch thi", kiem_tra_lichthi),
@@ -1549,14 +1671,26 @@ if __name__ == "__main__":
                                 ("Học phí", kiem_tra_hoc_phi),
                             ]:
                                 try:
-                                    kq_log.append(str(fn()))
+                                    res_str = str(fn())
+                                    kq_log.append(res_str)
+                                    if res_str.lower().startswith("học phí lỗi:"):
+                                        ds_loi.append(res_str)
                                 except Exception as e:
-                                    user_co_loi = True
-                                    kq_log.append(f"{ten} lỗi: {e}")
-                            if user_co_loi:
+                                    err_str = f"{ten} lỗi: {e}"
+                                    ds_loi.append(err_str)
+                                    kq_log.append(err_str)
+                            if ds_loi:
                                 err_cnt += 1
+                                err_tom_tat = ds_loi[0]
+                                _USER_STATUS[cid] = {"ok": False, "time": time.time(), "err": err_tom_tat}
+                                for msg_loi in ds_loi:
+                                    if _la_loi_dang_nhap(msg_loi):
+                                        _bao_loi_mat_khau_neu_can(cid, u_info["dir"], msg_loi)
+                                        break
                             else:
                                 ok_cnt += 1
+                                _USER_STATUS[cid] = {"ok": True, "time": time.time(), "err": ""}
+                                _xoa_co_bao_mat_khau(u_info["dir"])
                             print(f"[{time.strftime('%H:%M:%S')}] User {cid} | " + " | ".join(kq_log))
                         try:
                             kiem_tra_nhac_thi()
@@ -1569,6 +1703,7 @@ if __name__ == "__main__":
                 except Exception as e:
                     if den_gio_api:
                         err_cnt += 1
+                        _USER_STATUS[cid] = {"ok": False, "time": time.time(), "err": str(e)}
                     print(f"[{time.strftime('%H:%M:%S')}] Lỗi user {cid}: {e}")
             if den_gio_api:
                 lan_check_api = time.time()
