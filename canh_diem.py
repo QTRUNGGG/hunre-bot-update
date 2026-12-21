@@ -671,6 +671,7 @@ def kiem_tra_hoc_phi():
 
         lan_dau = not os.path.exists(FILE_HOCPHI)
         da_biet_raw = {} if lan_dau else _doc_json_an_toan(FILE_HOCPHI, {})
+        la_format_cu = any(not isinstance(v, dict) for v in da_biet_raw.values())
         da_biet = {}
         for k, v in da_biet_raw.items():
             if isinstance(v, dict):
@@ -697,20 +698,22 @@ def kiem_tra_hoc_phi():
             if k not in hien_tai and old["tien"] > 0:
                 da_nop.append((old["ten"], old["tien"]))
 
+        tong_cu = sum(v["tien"] for v in da_biet.values())
         tong = sum(float(x.get("SOTIEN") or 0) for x in ds_no)
 
-        if moi and not lan_dau:
-            lines = [f"• {ten}: {_fmt_tien(tien)}" for ten, tien in moi]
-            lines.append(f"\n💰 Tổng đang nợ: {_fmt_tien(tong)}")
-            thong_bao("💳 PHÁT SINH HỌC PHÍ MỚI!", "\n".join(lines))
+        if not lan_dau and not la_format_cu:
+            if moi and tong > tong_cu:
+                lines = [f"• {ten}: {_fmt_tien(tien)}" for ten, tien in moi]
+                lines.append(f"\n💰 Tổng đang nợ: {_fmt_tien(tong)}")
+                thong_bao("💳 PHÁT SINH HỌC PHÍ MỚI!", "\n".join(lines))
 
-        if da_nop and not lan_dau:
-            lines = [f"• {ten}: {_fmt_tien(tien)}" for ten, tien in da_nop]
-            con_lai = "0đ (Đã hết công nợ!)" if tong <= 0 else _fmt_tien(tong)
-            lines.append(f"\n💰 Công nợ còn lại: {con_lai}")
-            thong_bao("✅ THANH TOÁN HỌC PHÍ THÀNH CÔNG!", "\n".join(lines))
+            if da_nop and tong < tong_cu:
+                lines = [f"• {ten}: {_fmt_tien(tien)}" for ten, tien in da_nop]
+                con_lai = "0đ (Đã hết công nợ!)" if tong <= 0 else _fmt_tien(tong)
+                lines.append(f"\n💰 Công nợ còn lại: {con_lai}")
+                thong_bao("✅ THANH TOÁN HỌC PHÍ THÀNH CÔNG!", "\n".join(lines))
 
-        if hien_tai != da_biet or da_biet_raw != hien_tai or not os.path.exists(FILE_HOCPHI):
+        if hien_tai != da_biet or la_format_cu or not os.path.exists(FILE_HOCPHI):
             _ghi_json_an_toan(FILE_HOCPHI, hien_tai)
 
         return f"Học phí nợ: {len(ds_no)}"
