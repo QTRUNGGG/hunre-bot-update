@@ -671,7 +671,7 @@ def xu_ly_lenh(cmd):
             "• /tkbtuan — TKB tuần này\n"
             "• /tkbsau — TKB tuần sau\n"
             "• /lichthi — Các môn sắp thi (có SBD)\n"
-            "• /diem — 10 đầu điểm gần nhất\n"
+            "• /diem — Điểm các môn học kỳ hiện tại (KT1, KT2, Thi KTHP)\n"
             "• /gpa — Xem GPA kỳ & tích lũy\n"
             "• /hocphi — Xem công nợ học phí\n"
             "• /thanhtoan — Tạo mã QR thanh toán BIDV\n"
@@ -746,18 +746,63 @@ def xu_ly_lenh(cmd):
             except Exception as e:
                 gui_telegram(f"⚠️ Lỗi kéo bảng điểm: {e}")
                 return
-        ds = sorted(
-            _doc_json_an_toan(FILE_DIEM, {}).values(),
-            key=lambda x: str(x.get("THOIGIAN") or ""),
-            reverse=True,
-        )
-        if not ds:
-            gui_telegram("📊 Chưa có dữ liệu điểm.")
-            return
-        lines = [f"• {x.get(KEY_TEN_MON) or x.get('DAOTAO_HOCPHAN_MA', 'Môn')} ({x.get('DIEM_THANHPHANDIEM_TEN', 'Điểm')}): {x.get('DIEM')}" for x in ds[:10]]
-        gui_telegram("📊 10 đầu điểm gần nhất:\n\n" + "\n".join(lines))
+        gui_telegram(format_diem_ky_hien_tai(_doc_json_an_toan(FILE_DIEM, {})))
     else:
         gui_telegram("❓ Lệnh không hợp lệ. Gõ /help để xem danh sách lệnh.")
+
+
+def format_diem_ky_hien_tai(map_diem):
+    ds = [x for x in (map_diem or {}).values() if isinstance(x, dict)]
+    if not ds:
+        return "📊 Chưa có dữ liệu điểm."
+
+    ky_list = [(_to_int(x.get("NAMHOC")), _to_int(x.get("HOCKY"))) for x in ds if _to_int(x.get("NAMHOC")) > 0]
+    if ky_list:
+        nam_moi, ky_moi = max(ky_list)
+        ds_ky = [x for x in ds if (_to_int(x.get("NAMHOC")), _to_int(x.get("HOCKY"))) == (nam_moi, ky_moi)]
+        tieu_de = f"📊 BẢNG ĐIỂM HỌC KỲ {ky_moi} ({nam_moi}-{nam_moi + 1})"
+    else:
+        ds_ky = ds
+        tieu_de = "📊 BẢNG ĐIỂM HIỆN TẠI"
+
+    mons = {}
+    for x in ds_ky:
+        ma = str(x.get("DAOTAO_HOCPHAN_MA") or "").strip()
+        ten = str(x.get(KEY_TEN_MON) or ma or "Môn học").strip()
+        m = mons.setdefault((ma, ten), {"kt1": None, "kt2": None, "thi": None, "thi_lan": 0, "khac": []})
+        loai_raw = str(x.get("DIEM_THANHPHANDIEM_TEN") or "").strip()
+        loai_l = loai_raw.lower()
+        ma_tp = str(x.get("DIEM_THANHPHANDIEM_MA") or "").strip().upper()
+        diem = x.get("DIEM")
+        diem_str = "—" if diem is None or str(diem).strip() == "" else str(diem)
+
+        if "kiểm tra số 1" in loai_l or "kiem tra so 1" in loai_l or ma_tp == "KT1":
+            m["kt1"] = diem_str
+        elif "kiểm tra số 2" in loai_l or "kiem tra so 2" in loai_l or ma_tp == "KT2":
+            m["kt2"] = diem_str
+        elif "kết thúc" in loai_l or "ket thuc" in loai_l or ma_tp == "THI":
+            lan = _to_int(x.get("LANTHI"), 1)
+            if lan >= m["thi_lan"]:
+                m["thi_lan"] = lan
+                m["thi"] = f"{diem_str} (L{lan})" if lan > 1 and diem_str != "—" else diem_str
+        else:
+            if loai_raw:
+                m["khac"].append(f"{loai_raw}: {diem_str}")
+
+    lines = [tieu_de, ""]
+    for (ma, ten), v in sorted(mons.items(), key=lambda kv: kv[0][1].lower()):
+        head = f"📚 {ten}" + (f" ({ma})" if ma and ma not in ten else "")
+        lines.append(head)
+        kt1 = v["kt1"] if v["kt1"] is not None else "—"
+        kt2 = v["kt2"] if v["kt2"] is not None else "—"
+        thi = v["thi"] if v["thi"] is not None else "—"
+        if v["kt1"] is not None or v["kt2"] is not None or v["thi"] is not None or not v["khac"]:
+            lines.append(f"• KT1: {kt1} | KT2: {kt2} | Thi KTHP: {thi}")
+        if v["khac"]:
+            lines.append("• Khác: " + " | ".join(v["khac"]))
+        lines.append("")
+
+    return "\n".join(lines).strip()
 
 ADMIN_CHAT_ID = str(TELE_CHAT_ID)
 ADMIN_USER_ID = USER_ID
