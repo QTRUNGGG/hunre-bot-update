@@ -670,27 +670,47 @@ def kiem_tra_hoc_phi():
         ds_no = data.get("rsPhaiNopTongHopChung") or []
 
         lan_dau = not os.path.exists(FILE_HOCPHI)
-        da_biet = {} if lan_dau else _doc_json_an_toan(FILE_HOCPHI, {})
+        da_biet_raw = {} if lan_dau else _doc_json_an_toan(FILE_HOCPHI, {})
+        da_biet = {}
+        for k, v in da_biet_raw.items():
+            if isinstance(v, dict):
+                da_biet[k] = {"ten": str(v.get("ten") or "Khoản học phí"), "tien": float(v.get("tien") or 0)}
+            else:
+                da_biet[k] = {"ten": "Khoản học phí", "tien": float(v or 0)}
 
         hien_tai = {}
         moi = []
+        da_nop = []
         for x in ds_no:
-            k = str(x.get("ID") or f"{x.get('NOIDUNG', '')}|{x.get('SOTIEN', 0)}")
+            ten = str(x.get("NOIDUNG") or x.get("TAICHINH_CACKHOANTHU_TEN") or "Khoản thu").strip()
             tien = float(x.get("SOTIEN") or 0)
-            hien_tai[k] = tien
-            if k not in da_biet or da_biet[k] != tien:
-                moi.append(x)
+            k = str(x.get("ID") or f"{ten}|{tien}")
+            hien_tai[k] = {"ten": ten, "tien": tien}
+            if k not in da_biet:
+                moi.append((ten, tien))
+            elif tien > da_biet[k]["tien"]:
+                moi.append((ten, tien))
+            elif tien < da_biet[k]["tien"]:
+                da_nop.append((ten, da_biet[k]["tien"] - tien))
+
+        for k, old in da_biet.items():
+            if k not in hien_tai and old["tien"] > 0:
+                da_nop.append((old["ten"], old["tien"]))
+
+        tong = sum(float(x.get("SOTIEN") or 0) for x in ds_no)
 
         if moi and not lan_dau:
-            lines = []
-            for x in moi:
-                ten = x.get("NOIDUNG") or x.get("TAICHINH_CACKHOANTHU_TEN") or "Khoản thu"
-                lines.append(f"• {ten}: {_fmt_tien(x.get('SOTIEN', 0))}")
-            tong = sum(float(x.get("SOTIEN") or 0) for x in ds_no)
+            lines = [f"• {ten}: {_fmt_tien(tien)}" for ten, tien in moi]
             lines.append(f"\n💰 Tổng đang nợ: {_fmt_tien(tong)}")
             thong_bao("💳 PHÁT SINH HỌC PHÍ MỚI!", "\n".join(lines))
 
-        if hien_tai != da_biet or not os.path.exists(FILE_HOCPHI):
+        if da_nop and not lan_dau:
+            lines = [f"• {ten}: {_fmt_tien(tien)}" for ten, tien in da_nop]
+            con_lai = "0đ (Đã hết công nợ!)" if tong <= 0 else _fmt_tien(tong)
+            lines.append(f"\n💰 Công nợ còn lại: {con_lai}")
+            thong_bao("✅ THANH TOÁN HỌC PHÍ THÀNH CÔNG!", "\n".join(lines))
+
+        if hien_tai != da_biet or da_biet_raw != hien_tai or not os.path.exists(FILE_HOCPHI):
             _ghi_json_an_toan(FILE_HOCPHI, hien_tai)
 
         return f"Học phí nợ: {len(ds_no)}"
