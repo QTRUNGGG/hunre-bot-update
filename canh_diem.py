@@ -358,7 +358,10 @@ def _goi_api_goc(action, payload, base_url=None):
         "Referer": "https://student.hunre.edu.vn/congthongtin/Index.aspx",
     }
     url_base = base_url or BASE_URL
-    body = {"A": ae(json.dumps(payload, separators=(",", ":")), action.split("/", 1)[1])}
+    if "_MH/" in action:
+        body = {"A": ae(json.dumps(payload, separators=(",", ":")), action.split("/", 1)[1])}
+    else:
+        body = payload
     res = requests.post(url_base + action, headers=headers, json=body, timeout=30)
     res.raise_for_status()
     data = res.json()
