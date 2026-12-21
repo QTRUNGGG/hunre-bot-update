@@ -42,6 +42,7 @@ KEY_TEN_MON = "P.DAOTAO_HOCPHAN_TEN||CASEWHENCT.DAOTAO_HOCPHAN_IDISNULLTHEN'(NGO
 PHUT_CHECK_API = 15
 GIO_BAT_DAU_NHAC = 24
 FILE_DIEM = "diem_cu.json"
+FILE_DIEM_CHU = "diem_chu.json"
 FILE_LICHTHI = "lichthi_cu.json"
 FILE_NHAC = "nhac_thi.json"
 
@@ -342,6 +343,114 @@ def _goi_api_goc(action, payload, base_url=None):
     return raw_data
 
 
+def _trich_xuat_diem_chu(res):
+    if not isinstance(res, dict):
+        return {}
+    out = {}
+    for rs_name, rows in res.items():
+        if rs_name in ("rsDiemThanhPhan", "rsDiemTrungBinhChung") or not isinstance(rows, list):
+            continue
+        for r in rows:
+            if not isinstance(r, dict):
+                continue
+            chu = ""
+            for k in ("DIEMCHU", "DIEM_CHU", "DIEMQUYDOI_TEN", "DIEMCHU_TEN"):
+                val = str(r.get(k) or "").strip()
+                if val:
+                    chu = val
+                    break
+            if not chu:
+                continue
+            ma = str(r.get("DAOTAO_HOCPHAN_MA") or r.get("MAHOCPHAN") or r.get("DAOTAO_HOCPHAN_ID") or "").strip()
+            if not ma:
+                continue
+            tk = ""
+            for k in ("DIEM", "DIEMTONGKET", "DIEMTK", "DIEMSO", "DIEM_HP"):
+                v = r.get(k)
+                if v is not None and str(v).strip() != "":
+                    tk = str(v).strip()
+                    break
+            nam = _to_int(r.get("NAMHOC") or r.get("DAOTAO_THOIGIANDAOTAO_NAMHOC"))
+            ky = _to_int(r.get("HOCKY") or r.get("DAOTAO_THOIGIANDAOTAO_KY"))
+            lan = _to_int(r.get("LANHOC"), 1)
+            rank = (nam, ky, lan)
+            info = {"diem_chu": chu, "diem_tk": tk, "_rank": list(rank)}
+            if nam > 0 and ky > 0:
+                key_ky = f"{nam}_{ky}_{ma}"
+                if key_ky not in out or tuple(out[key_ky].get("_rank", (0, 0, 0))) <= rank:
+                    out[key_ky] = info
+            if ma not in out or tuple(out[ma].get("_rank", (0, 0, 0))) <= rank:
+                out[ma] = info
+    return out
+
+
+def _lay_info_chu(map_chu, ma, nam=0, ky=0):
+    if not isinstance(map_chu, dict) or not ma:
+        return None
+    if nam > 0 and ky > 0:
+        v = map_chu.get(f"{nam}_{ky}_{ma}")
+        if isinstance(v, dict):
+            return v
+    v = map_chu.get(ma)
+    return v if isinstance(v, dict) else None
+
+
+def _ten_loai_ngan(item):
+    loai_raw = str(item.get("DIEM_THANHPHANDIEM_TEN") or "Điểm").strip()
+    loai_l = loai_raw.lower()
+    ma_tp = str(item.get("DIEM_THANHPHANDIEM_MA") or "").strip().upper()
+    if "kiểm tra số 1" in loai_l or "kiem tra so 1" in loai_l or ma_tp == "KT1":
+        return "KT1"
+    if "kiểm tra số 2" in loai_l or "kiem tra so 2" in loai_l or ma_tp == "KT2":
+        return "KT2"
+    if "kết thúc" in loai_l or "ket thuc" in loai_l or ma_tp == "THI":
+        lan = _to_int(item.get("LANTHI"), 1)
+        return f"Thi KTHP (L{lan})" if lan > 1 else "Thi KTHP"
+    return loai_raw
+
+
+def _tom_tat_mon(items_mon, info_chu=None):
+    kt1 = kt2 = thi = None
+    thi_lan = 0
+    khac = []
+    for x in items_mon:
+        loai_raw = str(x.get("DIEM_THANHPHANDIEM_TEN") or "").strip()
+        loai_l = loai_raw.lower()
+        ma_tp = str(x.get("DIEM_THANHPHANDIEM_MA") or "").strip().upper()
+        diem = x.get("DIEM")
+        diem_str = "—" if diem is None or str(diem).strip() == "" else str(diem)
+
+        if "kiểm tra số 1" in loai_l or "kiem tra so 1" in loai_l or ma_tp == "KT1":
+            kt1 = diem_str
+        elif "kiểm tra số 2" in loai_l or "kiem tra so 2" in loai_l or ma_tp == "KT2":
+            kt2 = diem_str
+        elif "kết thúc" in loai_l or "ket thuc" in loai_l or ma_tp == "THI":
+            lan = _to_int(x.get("LANTHI"), 1)
+            if lan >= thi_lan:
+                thi_lan = lan
+                thi = f"{diem_str} (L{lan})" if lan > 1 and diem_str != "—" else diem_str
+        elif loai_raw:
+            khac.append(f"{loai_raw}: {diem_str}")
+
+    lines = []
+    if kt1 is not None or kt2 is not None or thi is not None or not khac:
+        lines.append(
+            f"• KT1: {kt1 if kt1 is not None else '—'} | "
+            f"KT2: {kt2 if kt2 is not None else '—'} | "
+            f"Thi KTHP: {thi if thi is not None else '—'}"
+        )
+    if khac:
+        lines.append("• Khác: " + " | ".join(khac))
+    if isinstance(info_chu, dict) and info_chu.get("diem_chu"):
+        chu = info_chu["diem_chu"]
+        tk = info_chu.get("diem_tk")
+        if tk:
+            lines.append(f"• Tổng kết: {tk} ({chu})")
+        else:
+            lines.append(f"• Điểm chữ: {chu}")
+    return lines
+
+
 def kiem_tra_diem():
     act = "SV_ThongTin_MH/CiQ1EDQgCS4iFSAxAiAPKSAv"
     payload = {
@@ -356,21 +465,44 @@ def kiem_tra_diem():
     res = goi_api(act, payload)
     ds = (res.get("rsDiemThanhPhan") or []) if isinstance(res, dict) else []
     map_moi = {x["ID"]: x for x in ds if isinstance(x, dict) and "ID" in x}
+    map_chu = _trich_xuat_diem_chu(res)
+    if map_chu or not os.path.exists(FILE_DIEM_CHU):
+        _ghi_json_an_toan(FILE_DIEM_CHU, map_chu)
     if not os.path.exists(FILE_DIEM):
         _ghi_json_an_toan(FILE_DIEM, map_moi)
         return f"Điểm: {len(map_moi)}"
     map_cu = _doc_json_an_toan(FILE_DIEM, {})
-    thay_doi = []
+
+    thay_doi_mon = {}
     for k, item in map_moi.items():
-        mon = item.get(KEY_TEN_MON) or item.get("DAOTAO_HOCPHAN_MA", "Môn học")
-        loai = item.get("DIEM_THANHPHANDIEM_TEN", "Điểm")
         diem = item.get("DIEM")
         if k not in map_cu:
-            thay_doi.append(f"[MỚI] • {mon} ({loai}): {diem}")
+            dong = f"🆕 {_ten_loai_ngan(item)}: {diem}"
         elif map_cu[k].get("DIEM") != diem:
-            thay_doi.append(f"[SỬA] • {mon} ({loai}): {diem} (cũ: {map_cu[k].get('DIEM')})")
-    if thay_doi:
-        thong_bao("Có điểm mới HUNRE!", "\n".join(thay_doi))
+            dong = f"✏️ {_ten_loai_ngan(item)}: {diem} (cũ: {map_cu[k].get('DIEM')})"
+        else:
+            continue
+        ma = str(item.get("DAOTAO_HOCPHAN_MA") or "").strip()
+        ten = str(item.get(KEY_TEN_MON) or ma or "Môn học").strip()
+        nam = _to_int(item.get("NAMHOC"))
+        ky = _to_int(item.get("HOCKY"))
+        thay_doi_mon.setdefault((nam, ky, ma, ten), []).append(dong)
+
+    if thay_doi_mon:
+        blocks = []
+        for (nam, ky, ma, ten), ds_dong in sorted(thay_doi_mon.items(), key=lambda kv: kv[0][3].lower()):
+            head = f"📚 {ten}" + (f" ({ma})" if ma and ma not in ten else "")
+            items_mon = [
+                x for x in map_moi.values()
+                if str(x.get("DAOTAO_HOCPHAN_MA") or "").strip() == ma
+                and str(x.get(KEY_TEN_MON) or ma or "Môn học").strip() == ten
+                and _to_int(x.get("NAMHOC")) == nam
+                and _to_int(x.get("HOCKY")) == ky
+            ]
+            info_chu = _lay_info_chu(map_chu, ma, nam, ky)
+            block = [head] + ds_dong + _tom_tat_mon(items_mon, info_chu)
+            blocks.append("\n".join(block))
+        thong_bao("Có điểm mới HUNRE!", "\n\n".join(blocks))
         _ghi_json_an_toan(FILE_DIEM, map_moi)
     return f"Điểm: {len(map_moi)}"
 
@@ -740,18 +872,24 @@ def xu_ly_lenh(cmd):
         sap_thi.sort(key=lambda t: t[0])
         gui_telegram("📅 Lịch thi sắp tới:\n\n" + "\n\n".join(t[1] for t in sap_thi) if sap_thi else "🎉 Không còn môn nào sắp thi!")
     elif cmd == "/diem":
-        if not os.path.exists(FILE_DIEM):
+        if not os.path.exists(FILE_DIEM) or not os.path.exists(FILE_DIEM_CHU):
             try:
                 kiem_tra_diem()
             except Exception as e:
-                gui_telegram(f"⚠️ Lỗi kéo bảng điểm: {e}")
-                return
-        gui_telegram(format_diem_ky_hien_tai(_doc_json_an_toan(FILE_DIEM, {})))
+                if not os.path.exists(FILE_DIEM):
+                    gui_telegram(f"⚠️ Lỗi kéo bảng điểm: {e}")
+                    return
+        gui_telegram(
+            format_diem_ky_hien_tai(
+                _doc_json_an_toan(FILE_DIEM, {}),
+                _doc_json_an_toan(FILE_DIEM_CHU, {}),
+            )
+        )
     else:
         gui_telegram("❓ Lệnh không hợp lệ. Gõ /help để xem danh sách lệnh.")
 
 
-def format_diem_ky_hien_tai(map_diem):
+def format_diem_ky_hien_tai(map_diem, map_chu=None):
     ds = [x for x in (map_diem or {}).values() if isinstance(x, dict)]
     if not ds:
         return "📊 Chưa có dữ liệu điểm."
@@ -762,6 +900,7 @@ def format_diem_ky_hien_tai(map_diem):
         ds_ky = [x for x in ds if (_to_int(x.get("NAMHOC")), _to_int(x.get("HOCKY"))) == (nam_moi, ky_moi)]
         tieu_de = f"📊 BẢNG ĐIỂM HỌC KỲ {ky_moi} ({nam_moi}-{nam_moi + 1})"
     else:
+        nam_moi, ky_moi = 0, 0
         ds_ky = ds
         tieu_de = "📊 BẢNG ĐIỂM HIỆN TẠI"
 
@@ -769,37 +908,14 @@ def format_diem_ky_hien_tai(map_diem):
     for x in ds_ky:
         ma = str(x.get("DAOTAO_HOCPHAN_MA") or "").strip()
         ten = str(x.get(KEY_TEN_MON) or ma or "Môn học").strip()
-        m = mons.setdefault((ma, ten), {"kt1": None, "kt2": None, "thi": None, "thi_lan": 0, "khac": []})
-        loai_raw = str(x.get("DIEM_THANHPHANDIEM_TEN") or "").strip()
-        loai_l = loai_raw.lower()
-        ma_tp = str(x.get("DIEM_THANHPHANDIEM_MA") or "").strip().upper()
-        diem = x.get("DIEM")
-        diem_str = "—" if diem is None or str(diem).strip() == "" else str(diem)
-
-        if "kiểm tra số 1" in loai_l or "kiem tra so 1" in loai_l or ma_tp == "KT1":
-            m["kt1"] = diem_str
-        elif "kiểm tra số 2" in loai_l or "kiem tra so 2" in loai_l or ma_tp == "KT2":
-            m["kt2"] = diem_str
-        elif "kết thúc" in loai_l or "ket thuc" in loai_l or ma_tp == "THI":
-            lan = _to_int(x.get("LANTHI"), 1)
-            if lan >= m["thi_lan"]:
-                m["thi_lan"] = lan
-                m["thi"] = f"{diem_str} (L{lan})" if lan > 1 and diem_str != "—" else diem_str
-        else:
-            if loai_raw:
-                m["khac"].append(f"{loai_raw}: {diem_str}")
+        mons.setdefault((ma, ten), []).append(x)
 
     lines = [tieu_de, ""]
-    for (ma, ten), v in sorted(mons.items(), key=lambda kv: kv[0][1].lower()):
+    for (ma, ten), items_mon in sorted(mons.items(), key=lambda kv: kv[0][1].lower()):
         head = f"📚 {ten}" + (f" ({ma})" if ma and ma not in ten else "")
         lines.append(head)
-        kt1 = v["kt1"] if v["kt1"] is not None else "—"
-        kt2 = v["kt2"] if v["kt2"] is not None else "—"
-        thi = v["thi"] if v["thi"] is not None else "—"
-        if v["kt1"] is not None or v["kt2"] is not None or v["thi"] is not None or not v["khac"]:
-            lines.append(f"• KT1: {kt1} | KT2: {kt2} | Thi KTHP: {thi}")
-        if v["khac"]:
-            lines.append("• Khác: " + " | ".join(v["khac"]))
+        info_chu = _lay_info_chu(map_chu, ma, nam_moi, ky_moi)
+        lines.extend(_tom_tat_mon(items_mon, info_chu))
         lines.append("")
 
     return "\n".join(lines).strip()
@@ -956,7 +1072,7 @@ def _xu_ly_login(chat_id, username, password):
                 old_info = users.get(cid) if isinstance(users.get(cid), dict) else {}
                 old_uid = old_info.get("user_id") or (ADMIN_USER_ID if cid == ADMIN_CHAT_ID else "")
                 if old_uid and old_uid != uid:
-                    for fname in (FILE_DIEM, FILE_LICHTHI, FILE_NHAC, FILE_HOCPHI, "tkb_cu.json", "nhac_tkb.json"):
+                    for fname in (FILE_DIEM, FILE_DIEM_CHU, FILE_LICHTHI, FILE_NHAC, FILE_HOCPHI, "tkb_cu.json", "nhac_tkb.json"):
                         fpath = os.path.join(udir, fname)
                         if os.path.exists(fpath):
                             try:
@@ -1005,7 +1121,7 @@ def _xu_ly_logout(cid):
             if cid == ADMIN_CHAT_ID:
                 for fname in (
                     "acc.json", "cookie.txt", "jwt.txt", "userid.txt",
-                    FILE_DIEM, FILE_LICHTHI, FILE_NHAC, FILE_HOCPHI,
+                    FILE_DIEM, FILE_DIEM_CHU, FILE_LICHTHI, FILE_NHAC, FILE_HOCPHI,
                     "tkb_cu.json", "nhac_tkb.json",
                 ):
                     fpath = os.path.join(ROOT_DIR, fname)
