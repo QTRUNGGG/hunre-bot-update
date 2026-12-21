@@ -128,6 +128,20 @@ MENU_KEYBOARD = {
     "one_time_keyboard": True,
 }
 
+ADMIN_MENU_KEYBOARD = {
+    "keyboard": [
+        [{"text": "📅 TKB hôm nay"}, {"text": "🗓 TKB tuần này"}],
+        [{"text": "📆 TKB tuần sau"}, {"text": "📝 Lịch thi"}],
+        [{"text": "📊 Bảng điểm"}, {"text": "🎓 Xem GPA"}],
+        [{"text": "💰 Học phí"}, {"text": "💳 Thanh toán QR"}],
+        [{"text": "🔐 Đăng nhập"}, {"text": "🚪 Đăng xuất"}],
+        [{"text": "🧹 Xóa tin nhắn"}, {"text": "🖥 Máy chủ"}],
+    ],
+    "resize_keyboard": True,
+    "is_persistent": False,
+    "one_time_keyboard": True,
+}
+
 NUT_LENH = {
     "📅 TKB hôm nay": "/tkb",
     "🗓 TKB tuần này": "/tkbtuan",
@@ -140,7 +154,14 @@ NUT_LENH = {
     "🧹 Xóa tin nhắn": "/clear",
     "🔐 Đăng nhập": "/login",
     "🚪 Đăng xuất": "/logout",
+    "🖥 Máy chủ": "/may",
 }
+
+
+def _lay_keyboard(chat_id=None):
+    cid = str(chat_id if chat_id is not None else TELE_CHAT_ID)
+    admin_id = str(globals().get("ADMIN_CHAT_ID", TELE_CHAT_ID))
+    return ADMIN_MENU_KEYBOARD if cid == admin_id else MENU_KEYBOARD
 
 
 def gui_anh_telegram(img_bytes, caption="", chat_id=None):
@@ -151,7 +172,7 @@ def gui_anh_telegram(img_bytes, caption="", chat_id=None):
             data={
                 "chat_id": cid,
                 "caption": caption[:1024],
-                "reply_markup": json.dumps(MENU_KEYBOARD),
+                "reply_markup": json.dumps(_lay_keyboard(cid)),
             },
             files={"photo": ("qr_hocphi_hunre.png", img_bytes, "image/png")},
             timeout=25,
@@ -277,11 +298,12 @@ def lay_qr_hoc_phi():
 
 
 def gui_telegram(noi_dung):
+    kb = _lay_keyboard(TELE_CHAT_ID)
     for chunk in _chia_tin_nhan(noi_dung):
         try:
             r = requests.post(
                 f"https://api.telegram.org/bot{TELE_TOKEN}/sendMessage",
-                json={"chat_id": TELE_CHAT_ID, "text": chunk, "reply_markup": MENU_KEYBOARD},
+                json={"chat_id": TELE_CHAT_ID, "text": chunk, "reply_markup": kb},
                 timeout=15,
             )
             if not r.ok:
@@ -797,7 +819,7 @@ def format_gpa(data):
 def xu_ly_lenh(cmd):
     cmd = cmd.strip().lower().split()[0].split("@")[0]
     if cmd in ("/start", "/help", "/ping"):
-        gui_telegram(
+        msg = (
             "🤖 Bot HUNRE vẫn đang chạy ngon!\n\n"
             "• /tkb — Lịch hôm nay & ngày mai\n"
             "• /tkbtuan — TKB tuần này\n"
@@ -813,6 +835,9 @@ def xu_ly_lenh(cmd):
             "• /clear [số] — Xóa tin nhắn gần đây\n"
             "• /ping — Kiểm tra bot"
         )
+        if str(TELE_CHAT_ID) == str(globals().get("ADMIN_CHAT_ID", "")):
+            msg += "\n• /may — Giám sát máy chủ Termux (Admin)"
+        gui_telegram(msg)
     elif cmd == "/check":
         kq = []
         for ten, fn in [
@@ -965,11 +990,12 @@ def _tat_ca_users():
 
 
 def _gui_tele_rieng(chat_id, text):
+    kb = _lay_keyboard(chat_id)
     for chunk in _chia_tin_nhan(text):
         try:
             r = requests.post(
                 f"https://api.telegram.org/bot{TELE_TOKEN}/sendMessage",
-                json={"chat_id": str(chat_id), "text": chunk, "reply_markup": MENU_KEYBOARD},
+                json={"chat_id": str(chat_id), "text": chunk, "reply_markup": kb},
                 timeout=15,
             )
             if not r.ok:
@@ -1160,6 +1186,249 @@ def _bat_dau_tac_vu_user(cid, target, args):
     threading.Thread(target=target, args=args, daemon=True).start()
 
 
+BOT_START_TIME = time.time()
+_LAST_CHECK_TIME = 0.0
+_LAST_CHECK_OK = 0
+_LAST_CHECK_ERR = 0
+_DA_BAO_PIN_YEU = False
+
+
+def _fmt_uptime(sec):
+    sec = max(0, int(sec))
+    ngay, rem = divmod(sec, 86400)
+    gio, rem = divmod(rem, 3600)
+    phut = rem // 60
+    if ngay > 0:
+        return f"{ngay}d {gio}h {phut}m"
+    if gio > 0:
+        return f"{gio}h {phut}m"
+    return f"{phut}m"
+
+
+def _doc_pin():
+    # 1. Thu termux-battery-status neu co cai termux-api
+    try:
+        r = subprocess.run(
+            ["termux-battery-status"],
+            capture_output=True,
+            text=True,
+            timeout=4,
+            check=False,
+        )
+        if r.returncode == 0 and r.stdout.strip():
+            d = json.loads(r.stdout)
+            if isinstance(d, dict) and "percentage" in d:
+                temp = d.get("temperature")
+                return {
+                    "pct": _to_int(d.get("percentage"), -1),
+                    "status": str(d.get("status") or "").upper(),
+                    "plugged": str(d.get("plugged") or "").upper(),
+                    "temp": float(temp) if temp is not None else None,
+                }
+    except Exception:
+        pass
+
+    # 2. Fallback doc sysfs cua Android (neu kernel cho phep)
+    for base in ("/sys/class/power_supply/battery", "/sys/class/power_supply/bms"):
+        cap_path = os.path.join(base, "capacity")
+        if not os.path.exists(cap_path):
+            continue
+        try:
+            with open(cap_path, "r", encoding="utf-8") as f:
+                pct = _to_int(f.read().strip(), -1)
+            status = ""
+            st_path = os.path.join(base, "status")
+            if os.path.exists(st_path):
+                with open(st_path, "r", encoding="utf-8") as f:
+                    status = f.read().strip().upper()
+            temp = None
+            t_path = os.path.join(base, "temp")
+            if os.path.exists(t_path):
+                with open(t_path, "r", encoding="utf-8") as f:
+                    t_raw = float(f.read().strip())
+                temp = t_raw / 10.0 if t_raw > 100 else t_raw
+            if pct >= 0:
+                return {"pct": pct, "status": status, "plugged": "", "temp": temp}
+        except Exception:
+            pass
+    return None
+
+
+def _doc_ram():
+    sys_ram = None
+    try:
+        mem = {}
+        with open("/proc/meminfo", "r", encoding="utf-8") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) >= 2:
+                    mem[parts[0].rstrip(":")] = int(parts[1])
+        total_kb = mem.get("MemTotal", 0)
+        avail_kb = mem.get("MemAvailable", mem.get("MemFree", 0) + mem.get("Buffers", 0) + mem.get("Cached", 0))
+        if total_kb > 0:
+            used_mb = (total_kb - avail_kb) / 1024.0
+            total_mb = total_kb / 1024.0
+            pct = int(round((total_kb - avail_kb) * 100.0 / total_kb))
+            sys_ram = f"{used_mb:.0f}/{total_mb:.0f} MB ({pct}%)"
+    except Exception:
+        pass
+
+    bot_ram = None
+    try:
+        with open("/proc/self/status", "r", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("VmRSS:"):
+                    kb = int(line.split()[1])
+                    bot_ram = f"{kb / 1024.0:.1f} MB"
+                    break
+    except Exception:
+        pass
+    return sys_ram, bot_ram
+
+
+def _kiem_tra_mang_hunre():
+    t0 = time.time()
+    try:
+        r = requests.get("https://student.hunre.edu.vn/congthongtin/login.aspx", timeout=6)
+        ms = int((time.time() - t0) * 1000)
+        if r.ok:
+            return f"🟢 OK ({ms} ms)"
+        return f"🟡 HTTP {r.status_code} ({ms} ms)"
+    except Exception as e:
+        return f"🔴 Lỗi ({type(e).__name__})"
+
+
+def _lay_thong_tin_may_chu():
+    lines = ["🖥 GIÁM SÁT MÁY CHỦ TERMUX", ""]
+    lines.append(f"⏱ Uptime bot: {_fmt_uptime(time.time() - BOT_START_TIME)} (PID {os.getpid()})")
+
+    pin = _doc_pin()
+    if pin and pin.get("pct", -1) >= 0:
+        st = pin.get("status", "")
+        dang_sac = st in ("CHARGING", "FULL") or (pin.get("plugged") not in ("", "UNPLUGGED"))
+        icon_pin = "🔌" if dang_sac else ("🪫" if pin["pct"] <= 20 else "🔋")
+        pin_str = f"{icon_pin} Pin: {pin['pct']}%"
+        if st == "CHARGING":
+            pin_str += " (Đang sạc)"
+        elif st == "FULL":
+            pin_str += " (Đầy)"
+        elif st == "DISCHARGING":
+            pin_str += " (Không sạc)"
+        if pin.get("temp") is not None:
+            pin_str += f" | 🌡 {pin['temp']:.1f}°C"
+        lines.append(pin_str)
+    else:
+        lines.append("🔋 Pin: Không đọc được (cài Termux:API nếu cần)")
+
+    sys_ram, bot_ram = _doc_ram()
+    if sys_ram:
+        ram_line = f"🧠 RAM máy: {sys_ram}"
+        if bot_ram:
+            ram_line += f" | Bot: {bot_ram}"
+        lines.append(ram_line)
+    elif bot_ram:
+        lines.append(f"🧠 RAM bot: {bot_ram}")
+
+    try:
+        du = shutil.disk_usage(ROOT_DIR)
+        free_gb = du.free / (1024 ** 3)
+        total_gb = du.total / (1024 ** 3)
+        used_pct = int(round(du.used * 100.0 / du.total)) if du.total else 0
+        lines.append(f"💾 Bộ nhớ: còn {free_gb:.1f}/{total_gb:.1f} GB (đã dùng {used_pct}%)")
+    except Exception:
+        pass
+
+    try:
+        l1, l5, _ = os.getloadavg()
+        lines.append(f"⚙️ CPU load: {l1:.2f} / {l5:.2f} | Luồng: {threading.active_count()}")
+    except Exception:
+        lines.append(f"⚙️ Luồng đang chạy: {threading.active_count()}")
+
+    lines.append(f"🌐 Cổng HUNRE: {_kiem_tra_mang_hunre()}")
+    lines.append("")
+
+    ds_users = _tat_ca_users()
+    lines.append(f"👥 User hoạt động: {len(ds_users)}")
+    if _LAST_CHECK_TIME > 0:
+        cach_day = int((time.time() - _LAST_CHECK_TIME) // 60)
+        gio_check = datetime.fromtimestamp(_LAST_CHECK_TIME).strftime("%H:%M:%S")
+        lines.append(f"🔄 Canh API gần nhất: {gio_check} ({cach_day} phút trước | OK: {_LAST_CHECK_OK}, Lỗi: {_LAST_CHECK_ERR})")
+    else:
+        lines.append("🔄 Canh API gần nhất: Chưa chạy chu kỳ đầu")
+
+    log_path = os.path.join(ROOT_DIR, "log_diem.txt")
+    if os.path.exists(log_path):
+        try:
+            kb = os.path.getsize(log_path) / 1024.0
+            lines.append(f"📄 File log: {kb:.1f} KB")
+        except OSError:
+            pass
+
+    return "\n".join(lines)
+
+
+def _xu_ly_may_chu(cid):
+    try:
+        _gui_tele_rieng(cid, _lay_thong_tin_may_chu())
+    except Exception as e:
+        _gui_tele_rieng(cid, f"❌ Lỗi đọc trạng thái máy chủ: {e}")
+    finally:
+        with _BUSY_LOCK:
+            _BUSY_USERS.discard(cid)
+
+
+def _canh_bao_pin_yeu():
+    global _DA_BAO_PIN_YEU
+    pin = _doc_pin()
+    if not pin or pin.get("pct", -1) < 0:
+        return
+    pct = pin["pct"]
+    dang_sac = pin.get("status") in ("CHARGING", "FULL") or (pin.get("plugged") not in ("", "UNPLUGGED"))
+    if dang_sac or pct >= 30:
+        _DA_BAO_PIN_YEU = False
+        return
+    if pct <= 20 and not _DA_BAO_PIN_YEU:
+        _DA_BAO_PIN_YEU = True
+        _gui_tele_rieng(
+            ADMIN_CHAT_ID,
+            f"🪫 CẢNH BÁO PIN YẾU MÁY CHỦ TERMUX!\nPin hiện còn {pct}% và chưa cắm sạc. Hãy cắm sạc để bot không bị tắt nhé!",
+        )
+
+
+def _dong_bo_menu_lenh():
+    user_cmds = [
+        {"command": "tkb", "description": "TKB hôm nay & ngày mai"},
+        {"command": "tkbtuan", "description": "TKB tuần này"},
+        {"command": "tkbsau", "description": "TKB tuần sau"},
+        {"command": "lichthi", "description": "Các môn sắp thi (có SBD)"},
+        {"command": "diem", "description": "Điểm học kỳ hiện tại (KT1, KT2, Thi, chữ)"},
+        {"command": "gpa", "description": "Xem GPA kỳ & tích lũy"},
+        {"command": "hocphi", "description": "Xem công nợ học phí"},
+        {"command": "thanhtoan", "description": "Tạo mã QR thanh toán BIDV"},
+        {"command": "check", "description": "Kéo dữ liệu mới nhất ngay"},
+        {"command": "login", "description": "Đăng nhập tài khoản sinh viên"},
+        {"command": "logout", "description": "Đăng xuất khỏi bot"},
+        {"command": "clear", "description": "Xóa tin nhắn gần đây"},
+        {"command": "help", "description": "Xem hướng dẫn lệnh"},
+    ]
+    admin_cmds = user_cmds + [
+        {"command": "may", "description": "Giám sát máy chủ Termux (Admin)"},
+    ]
+    try:
+        requests.post(
+            f"https://api.telegram.org/bot{TELE_TOKEN}/setMyCommands",
+            json={"commands": user_cmds, "scope": {"type": "default"}},
+            timeout=15,
+        )
+        requests.post(
+            f"https://api.telegram.org/bot{TELE_TOKEN}/setMyCommands",
+            json={"commands": admin_cmds, "scope": {"type": "chat", "chat_id": int(ADMIN_CHAT_ID)}},
+            timeout=15,
+        )
+    except Exception as e:
+        print("Lỗi đồng bộ menu lệnh Telegram:", e)
+
+
 def lang_nghe_telegram():
     offset = 0
     try:
@@ -1192,6 +1461,10 @@ def lang_nghe_telegram():
                     continue
                 text = NUT_LENH.get(text, text)
                 cmd_head = text.split()[0].split("@")[0].lower()
+
+                if cmd_head == "/may" and cid == ADMIN_CHAT_ID:
+                    _bat_dau_tac_vu_user(cid, _xu_ly_may_chu, (cid,))
+                    continue
 
                 if cmd_head == "/login":
                     _xoa_tin_nhan(cid, msg_id)
@@ -1247,12 +1520,14 @@ def lang_nghe_telegram():
 
 if __name__ == "__main__":
     print("Bắt đầu canh Điểm + Lịch thi + TKB (Đa người dùng) + Nghe lệnh Telegram...")
+    threading.Thread(target=_dong_bo_menu_lenh, daemon=True).start()
     threading.Thread(target=lang_nghe_telegram, daemon=True).start()
     lan_check_api = 0
     while True:
         try:
             den_gio_api = (time.time() - lan_check_api >= PHUT_CHECK_API * 60)
             ds_users = list(_tat_ca_users().keys())
+            ok_cnt, err_cnt = 0, 0
             for cid in ds_users:
                 try:
                     with _chuyen_user(cid):
@@ -1266,6 +1541,7 @@ if __name__ == "__main__":
                                         users[cid]["chuongtrinh_id"] = ct_moi
                                         _luu_users(users)
                             kq_log = []
+                            user_co_loi = False
                             for ten, fn in [
                                 ("Điểm", kiem_tra_diem),
                                 ("Lịch thi", kiem_tra_lichthi),
@@ -1275,7 +1551,12 @@ if __name__ == "__main__":
                                 try:
                                     kq_log.append(str(fn()))
                                 except Exception as e:
+                                    user_co_loi = True
                                     kq_log.append(f"{ten} lỗi: {e}")
+                            if user_co_loi:
+                                err_cnt += 1
+                            else:
+                                ok_cnt += 1
                             print(f"[{time.strftime('%H:%M:%S')}] User {cid} | " + " | ".join(kq_log))
                         try:
                             kiem_tra_nhac_thi()
@@ -1286,9 +1567,15 @@ if __name__ == "__main__":
                         except Exception as e:
                             print(f"[{time.strftime('%H:%M:%S')}] Lỗi nhắc TKB user {cid}: {e}")
                 except Exception as e:
+                    if den_gio_api:
+                        err_cnt += 1
                     print(f"[{time.strftime('%H:%M:%S')}] Lỗi user {cid}: {e}")
             if den_gio_api:
                 lan_check_api = time.time()
+                _LAST_CHECK_TIME = lan_check_api
+                _LAST_CHECK_OK = ok_cnt
+                _LAST_CHECK_ERR = err_cnt
+            _canh_bao_pin_yeu()
         except Exception as e:
             print(f"[{time.strftime('%H:%M:%S')}] Lỗi vòng lặp chính: {e}")
         log_path = os.path.join(ROOT_DIR, "log_diem.txt")
