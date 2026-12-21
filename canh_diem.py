@@ -125,8 +125,8 @@ MENU_KEYBOARD = {
         [{"text": "🧹 Xóa tin nhắn"}],
     ],
     "resize_keyboard": True,
-    "is_persistent": False,
-    "one_time_keyboard": True,
+    "is_persistent": True,
+    "one_time_keyboard": False,
 }
 
 ADMIN_MENU_KEYBOARD = {
@@ -139,8 +139,8 @@ ADMIN_MENU_KEYBOARD = {
         [{"text": "🧹 Xóa tin nhắn"}, {"text": "🖥 Máy chủ"}],
     ],
     "resize_keyboard": True,
-    "is_persistent": False,
-    "one_time_keyboard": True,
+    "is_persistent": True,
+    "one_time_keyboard": False,
 }
 
 NUT_LENH = {
@@ -849,7 +849,7 @@ def format_gpa(data):
 
 def xu_ly_lenh(cmd):
     cmd = cmd.strip().lower().split()[0].split("@")[0]
-    if cmd in ("/start", "/help", "/ping"):
+    if cmd in ("/start", "/help"):
         msg = (
             "🤖 Bot HUNRE vẫn đang chạy ngon!\n\n"
             "• /tkb — Lịch hôm nay & ngày mai\n"
@@ -860,11 +860,9 @@ def xu_ly_lenh(cmd):
             "• /gpa — Xem GPA kỳ & tích lũy\n"
             "• /hocphi — Xem công nợ học phí\n"
             "• /thanhtoan — Tạo mã QR thanh toán BIDV\n"
-            "• /check — Kéo dữ liệu mới nhất ngay lập tức\n"
             "• /login <msv> <mk> — Đăng nhập tài khoản riêng\n"
             "• /logout — Xóa tài khoản khỏi bot\n"
-            "• /clear [số] — Xóa tin nhắn gần đây\n"
-            "• /ping — Kiểm tra bot"
+            "• /clear [số] — Xóa tin nhắn gần đây"
         )
         if str(TELE_CHAT_ID) == str(globals().get("ADMIN_CHAT_ID", "")):
             msg += (
@@ -873,19 +871,6 @@ def xu_ly_lenh(cmd):
                 "\n• /restart — Khởi động lại bot từ xa (Admin)"
             )
         gui_telegram(msg)
-    elif cmd == "/check":
-        kq = []
-        for ten, fn in [
-            ("Điểm", kiem_tra_diem),
-            ("Lịch thi", kiem_tra_lichthi),
-            ("TKB", lambda: tkb_mod.kiem_tra_tkb(goi_api, USER_ID, thong_bao)),
-            ("Học phí", kiem_tra_hoc_phi),
-        ]:
-            try:
-                kq.append(f"• {fn()}")
-            except Exception as e:
-                kq.append(f"• {ten}: lỗi ({e})")
-        gui_telegram("🔄 Đã cập nhật dữ liệu mới nhất:\n" + "\n".join(kq))
     elif cmd == "/gpa":
         try:
             gui_telegram(format_gpa(lay_du_lieu_gpa()))
@@ -912,10 +897,10 @@ def xu_ly_lenh(cmd):
     elif cmd == "/tkbsau":
         tkb_mod.gui_tkb_tuan(goi_api, USER_ID, gui_telegram, 1)
     elif cmd == "/lichthi":
-        if not os.path.exists(FILE_LICHTHI):
-            try:
-                kiem_tra_lichthi()
-            except Exception as e:
+        try:
+            kiem_tra_lichthi()
+        except Exception as e:
+            if not os.path.exists(FILE_LICHTHI):
                 gui_telegram(f"⚠️ Lỗi kéo lịch thi: {e}")
                 return
         ds = list(_doc_json_an_toan(FILE_LICHTHI, {}).values())
@@ -932,13 +917,12 @@ def xu_ly_lenh(cmd):
         sap_thi.sort(key=lambda t: t[0])
         gui_telegram("📅 Lịch thi sắp tới:\n\n" + "\n\n".join(t[1] for t in sap_thi) if sap_thi else "🎉 Không còn môn nào sắp thi!")
     elif cmd == "/diem":
-        if not os.path.exists(FILE_DIEM) or not os.path.exists(FILE_DIEM_CHU):
-            try:
-                kiem_tra_diem()
-            except Exception as e:
-                if not os.path.exists(FILE_DIEM):
-                    gui_telegram(f"⚠️ Lỗi kéo bảng điểm: {e}")
-                    return
+        try:
+            kiem_tra_diem()
+        except Exception as e:
+            if not os.path.exists(FILE_DIEM):
+                gui_telegram(f"⚠️ Lỗi kéo bảng điểm: {e}")
+                return
         gui_telegram(
             format_diem_ky_hien_tai(
                 _doc_json_an_toan(FILE_DIEM, {}),
@@ -1151,7 +1135,7 @@ def _xu_ly_login(chat_id, username, password):
                 _gui_tele_rieng(
                     cid,
                     "✅ Đăng nhập thành công! Bot đã lưu cookie riêng và tự động gia hạn cho bạn.\n"
-                    "📌 Bạn có thể dùng các lệnh (/tkb, /lichthi, /diem, /gpa, /hocphi, /check...) và nhận thông báo tự động.\n"
+                    "📌 Bạn có thể dùng các lệnh (/tkb, /lichthi, /diem, /gpa, /hocphi...) và nhận thông báo tự động.\n"
                     "🚪 Nhắn /logout bất cứ lúc nào để xóa tài khoản khỏi bot.",
                 )
             except Exception as e:
@@ -1548,7 +1532,6 @@ def _dong_bo_menu_lenh():
         {"command": "gpa", "description": "Xem GPA kỳ & tích lũy"},
         {"command": "hocphi", "description": "Xem công nợ học phí"},
         {"command": "thanhtoan", "description": "Tạo mã QR thanh toán BIDV"},
-        {"command": "check", "description": "Kéo dữ liệu mới nhất ngay"},
         {"command": "login", "description": "Đăng nhập tài khoản sinh viên"},
         {"command": "logout", "description": "Đăng xuất khỏi bot"},
         {"command": "clear", "description": "Xóa tin nhắn gần đây"},
