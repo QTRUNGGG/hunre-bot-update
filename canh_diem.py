@@ -210,6 +210,10 @@ def lay_qr_hoc_phi():
         return None, "✅ Hiện tại bạn không có khoản học phí nào cần thanh toán online (0 VNĐ)."
 
     arr_ids = [str(x.get("ID")) for x in ct if x.get("ID")]
+    arr_ids_tien = [
+        f"{x.get('ID')}#{int(round(float(x.get('SOTIEN') or 0)))}"
+        for x in ct if x.get("ID")
+    ]
     tong_tien = int(round(sum(float(x.get("SOTIEN") or 0) for x in ct)))
     if not arr_ids or tong_tien <= 0:
         return None, "✅ Hiện tại bạn không có khoản học phí nào cần thanh toán online (0 VNĐ)."
@@ -226,7 +230,7 @@ def lay_qr_hoc_phi():
     code = goi_api("TC_TCThanhToan/XacNhanThanhToanDonHang", {
         "action": "TC_TCThanhToan/XacNhanThanhToanDonHang",
         "type": "POST",
-        "strThanhToan_DonHang_CT_Id": ",".join(arr_ids),
+        "strThanhToan_DonHang_CT_Id": ",".join(arr_ids_tien),
         "strNguoiThucHien_Id": USER_ID,
     }, base_url=taichinh_base, retry=False)
     code = str(code or "").strip()
