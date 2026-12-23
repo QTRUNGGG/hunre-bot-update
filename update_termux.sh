@@ -7,12 +7,14 @@ RAW="https://raw.githubusercontent.com/QTRUNGGG/hunre-bot-update/main"
 
 [ -f ~/auth_mod.py ] && [ ! -f ~/auth_mod.py.bak ] && cp ~/auth_mod.py ~/auth_mod.py.bak
 [ -f ~/canh_diem.py ] && [ ! -f ~/canh_diem.py.bak ] && cp ~/canh_diem.py ~/canh_diem.py.bak
+[ -f ~/tkb_mod.py ] && [ ! -f ~/tkb_mod.py.bak ] && cp ~/tkb_mod.py ~/tkb_mod.py.bak
 
 rm -rf ~/tmp_upd
 mkdir -p ~/tmp_upd
 
-echo ">>> Dang tai auth_mod.py va canh_diem.py..."
+echo ">>> Dang tai auth_mod.py, tkb_mod.py va canh_diem.py..."
 curl -fsSL "$RAW/auth_mod.py" -o ~/tmp_upd/auth_mod.py
+curl -fsSL "$RAW/tkb_mod.py" -o ~/tmp_upd/tkb_mod.py
 curl -fsSL "$RAW/canh_diem.py" -o ~/tmp_upd/canh_diem.py
 
 echo ">>> Dang nap lai token & ID tu ban cu tren may..."
@@ -61,9 +63,10 @@ print("Nap cau hinh OK!")
 PYEOF
 
 echo ">>> Kiem tra cu phap..."
-"$PY" -m py_compile ~/tmp_upd/auth_mod.py ~/tmp_upd/canh_diem.py
+"$PY" -m py_compile ~/tmp_upd/auth_mod.py ~/tmp_upd/tkb_mod.py ~/tmp_upd/canh_diem.py
 
 mv -f ~/tmp_upd/auth_mod.py ~/auth_mod.py
+mv -f ~/tmp_upd/tkb_mod.py ~/tkb_mod.py
 mv -f ~/tmp_upd/canh_diem.py ~/canh_diem.py
 rm -rf ~/tmp_upd
 

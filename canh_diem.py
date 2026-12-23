@@ -44,10 +44,19 @@ CHUONGTRINH_ID = "__CHUONGTRINH_ID__"
 KEY_TEN_MON = "P.DAOTAO_HOCPHAN_TEN||CASEWHENCT.DAOTAO_HOCPHAN_IDISNULLTHEN'(NGOAICHUONGTRINH)'ELSE''END"
 PHUT_CHECK_API = 15
 GIO_BAT_DAU_NHAC = 24
+GIO_YEN_TINH_BAT_DAU = 23
+GIO_YEN_TINH_KET_THUC = 6
 FILE_DIEM = "diem_cu.json"
 FILE_DIEM_CHU = "diem_chu.json"
 FILE_LICHTHI = "lichthi_cu.json"
 FILE_NHAC = "nhac_thi.json"
+
+
+def _trong_gio_yen_tinh(now=None):
+    gio = (now or datetime.now()).hour
+    if GIO_YEN_TINH_BAT_DAU > GIO_YEN_TINH_KET_THUC:
+        return gio >= GIO_YEN_TINH_BAT_DAU or gio < GIO_YEN_TINH_KET_THUC
+    return GIO_YEN_TINH_BAT_DAU <= gio < GIO_YEN_TINH_KET_THUC
 
 
 def _to_int(v, default=0):
@@ -591,13 +600,15 @@ def kiem_tra_lichthi():
 def kiem_tra_nhac_thi():
     if not os.path.exists(FILE_LICHTHI):
         return
+    now, now_ts = datetime.now(), time.time()
+    if _trong_gio_yen_tinh(now):
+        return
     map_thi = _doc_json_an_toan(FILE_LICHTHI, {})
     if not map_thi:
         return
     nhac_cu = _doc_json_an_toan(FILE_NHAC, {})
     nhac_moi = {k: v for k, v in nhac_cu.items() if k in map_thi}
     co_thay_doi = len(nhac_moi) != len(nhac_cu)
-    now, now_ts = datetime.now(), time.time()
     for k, x in map_thi.items():
         try:
             dt_thi = datetime.strptime(x.get("NGAYHOC", ""), "%d/%m/%Y").replace(
@@ -1119,7 +1130,7 @@ def _xu_ly_login(chat_id, username, password):
                 old_info = users.get(cid) if isinstance(users.get(cid), dict) else {}
                 old_uid = old_info.get("user_id") or (ADMIN_USER_ID if cid == ADMIN_CHAT_ID else "")
                 if old_uid and old_uid != uid:
-                    for fname in (FILE_DIEM, FILE_DIEM_CHU, FILE_LICHTHI, FILE_NHAC, FILE_HOCPHI, "tkb_cu.json", "nhac_tkb.json"):
+                    for fname in (FILE_DIEM, FILE_DIEM_CHU, FILE_LICHTHI, FILE_NHAC, FILE_HOCPHI, "tkb_cu.json", "nhac_hoc.json", "nhac_tkb.json"):
                         fpath = os.path.join(udir, fname)
                         if os.path.exists(fpath):
                             try:
@@ -1172,7 +1183,7 @@ def _xu_ly_logout(cid):
                 for fname in (
                     "acc.json", "cookie.txt", "jwt.txt", "userid.txt",
                     FILE_DIEM, FILE_DIEM_CHU, FILE_LICHTHI, FILE_NHAC, FILE_HOCPHI,
-                    "tkb_cu.json", "nhac_tkb.json", "auth_alert.txt",
+                    "tkb_cu.json", "nhac_hoc.json", "nhac_tkb.json", "auth_alert.txt",
                 ):
                     fpath = os.path.join(ROOT_DIR, fname)
                     if os.path.exists(fpath):
@@ -1370,6 +1381,8 @@ def _lay_thong_tin_may_chu():
         lines.append(f"⚙️ Luồng đang chạy: {threading.active_count()}")
 
     lines.append(f"🌐 Cổng HUNRE: {_kiem_tra_mang_hunre()}")
+    yt_txt = "Đang bật" if _trong_gio_yen_tinh() else "Ngoài giờ"
+    lines.append(f"🌙 Yên tĩnh: {GIO_YEN_TINH_BAT_DAU:02d}h–{GIO_YEN_TINH_KET_THUC:02d}h ({yt_txt})")
     lines.append("")
 
     ds_users = _tat_ca_users()
