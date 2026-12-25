@@ -1,14 +1,13 @@
-# @hunrediem_bot — TikTok TVC Commercial (v8 · 18s · 60fps)
+# @hunrediem_bot — TikTok TVC Promo Video (v9 · 18s · 60fps)
 
-Video quảng cáo **Bot HUNRE (`@hunrediem_bot`)** phong cách **TVC năng động** (`1080×1920`, `60fps`, `18s`), nhịp cắt nhanh, chữ lớn kinetic typography, tối ưu tỷ lệ xem hết trên TikTok:
+Video quảng cáo **Bot HUNRE (`@hunrediem_bot`)** phong cách **TVC tươi sáng** (`1080×1920`, `60fps`, `18s`), đặt khung điện thoại thật trên nền biển/rừng nhiệt đới làm mờ, mô phỏng **giao diện Telegram 2026 chuẩn 1:1**:
 
-- **0–2.4s (Hook Trước/Sau)**: mở đầu bằng cảnh 2H sáng bấm phím `F5` liên tục + lỗi cổng trường `HTTP 504`.
-- **2.4–5.0s (Reveal)**: quét cảnh chéo xanh ngọc, logo **ECORE** đập sóng + pill Telegram `@hunrediem_bot`.
-- **5.0–8.3s**: watermark `15P` + bong bóng Telegram chuẩn màu phẳng `#182533` có đuôi thật + bong bóng trả lời xanh `#2B5278`.
-- **8.3–11.5s**: đếm ngược lật số khổng lồ **`1H30 → 1H00 → 30P`** + thông báo nhắc thi (SBD & phòng thi).
-- **11.5–15.0s**: cụm 3 bong bóng Telegram bay vào (*TKB tuần* • *GPA nhảy số 3.52/4.00* • *Học phí & VietQR BIDV minh họa*).
-- **15.0–18.0s**: chốt CTA + mã QR `@hunrediem_bot` quét thật.
-- **Âm thanh (`sfx_v8.wav`)**: hiệu ứng `whoosh`/`pop`/`tick`/`bass`/`ding` dồn dập (KHÔNG TTS, KHÔNG nhạc nền để tự ghép nhạc trend trên TikTok).
+- **Nền tươi sáng mờ cảnh phía sau**: không còn nền đen lưới ô vuông; dùng cảnh bãi biển ngọc lam & rừng xanh nắng sáng làm mờ Gaussian mượt.
+- **Khung điện thoại thực tế + UI Telegram 2026**: thanh trạng thái Android (`5:20`, pin `76`), header tách 3 mảnh kính mờ (`←`, viên thuốc `ECORE Bot HUNRE / bot`, `⋮`), hình nền biển sắc nét bên trong khung chat.
+- **Bong bóng chuẩn Telegram**: bot trả lời phẳng `#1E2733` có đuôi cong; tin nhắn người gửi chuyển màu **tím → xanh dương** theo vị trí cuộn kèm `✓✓`.
+- **Bàn phím sinh viên 5×2 kính mờ**: nút `[≡ Menu]` tự thu gọn thành hình tròn xanh khi mở bàn phím, đủ 10 nút sinh viên (không có `Máy chủ`, không có chấm tay ảo).
+- **Nội dung gọn 5 nhịp (`18s`)**: Hook cổng trường `HTTP 504` + thông báo `KT2 9.0` thả xuống → Báo điểm 15 phút → Nhắc thi đúng mốc giờ (`2:00 PM → 2:30 PM → 3:01 PM`) → TKB tuần / GPA đếm số `3.52` / VietQR BIDV minh họa → Mã QR `@hunrediem_bot` quét thật.
+- **Âm thanh (`sfx_v9.wav`)**: hiệu ứng `click`/`ding`/`whoosh`/`pop`/`tick` đồng bộ từng nhịp (KHÔNG TTS, KHÔNG nhạc nền để tự ghép nhạc trend trực tiếp trên TikTok).
 
 ## Tải trực tiếp
 - **Video MP4 (1080×1920 · 60fps · 18s)**: [hunre-bot-tiktok-9x16.mp4](https://raw.githubusercontent.com/QTRUNGGG/hunre-bot-update/promo-tiktok/hunre-bot-tiktok-9x16.mp4)
