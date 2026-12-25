@@ -1,23 +1,23 @@
 1
-00:00:00,200 --> 00:00:03,350
+00:00:00,150 --> 00:00:03,150
 Sinh viên HUNRE vẫn F5 cổng trường canh điểm?
 
 2
-00:00:03,650 --> 00:00:07,350
+00:00:03,300 --> 00:00:07,100
 Tự quét mỗi 15 phút • Có điểm mới là ting ngay!
 
 3
-00:00:07,650 --> 00:00:11,350
+00:00:07,250 --> 00:00:11,100
 Nhắc thi đếm ngược: 1h30 → 1h → 30 phút!
 
 4
-00:00:11,650 --> 00:00:15,350
-Xem TKB tuần, lịch thi & học phí trong 1 chạm
+00:00:11,250 --> 00:00:15,850
+Chạm 1 nút xem ngay TKB tuần & tra công nợ học phí
 
 5
-00:00:15,650 --> 00:00:19,350
-Menu nút bấm cực gọn • Có Bảng điểm, GPA & QR BIDV
+00:00:16,000 --> 00:00:19,450
+Xem GPA hệ 4 & tạo mã QR thanh toán BIDV tức thì
 
 6
-00:00:19,650 --> 00:00:23,800
-Quét QR hoặc tìm @hunrediem_bot dùng thử ngay!
+00:00:19,600 --> 00:00:23,850
+Quét QR hoặc tìm @hunrediem_bot để dùng thử ngay!
