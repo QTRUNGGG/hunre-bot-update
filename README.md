@@ -1,8 +1,12 @@
-# @hunrediem_bot — Video giới thiệu TikTok v2 (`9:16`)
+# @hunrediem_bot — Video giới thiệu TikTok v3 (`9:16`)
 
-Bản v2 dùng **100% ảnh chụp thật** từ `@hunrediem_bot` (dark mode Telegram), đã cắt thanh trạng thái Android, **che mờ toàn bộ tên môn, mã môn, SBD, phòng thi, ngày tháng và điểm số**, loại bỏ hoàn toàn phần Giám sát máy chủ / Admin, **bỏ TTS & nhạc nền** (chỉ giữ SFX nhẹ để tự ghép nhạc trend TikTok) và thay bằng **sub chữ to nổi bật**.
+Bản v3 được **dựng mới 100% bằng code đồ họa sắc nét** bám sát giao diện dark mode Telegram tham khảo (không ghép ảnh chụp mờ, không khung 3D thô, không giám sát máy chủ/admin).
 
-- **Video MP4 (1080×1920, 30fps, 24s, 8.9 MB, SFX nhẹ `-5 dB`)**:
+- **Dữ liệu mẫu sạch** (*Kinh tế đại cương*, *Phòng B.204*, *SBD 042*, *KT1: 8.5 / KT2: 9.0*), giữ **logo tròn ECORE** và **mã QR vector quét thật** trỏ vào `https://t.me/hunrediem_bot`.
+- **Không TTS, không nhạc nền** — chỉ giữ **SFX nhẹ** (`-5 dB`) + **sub chữ to nổi bật** để ghép nhạc trend TikTok trực tiếp.
+
+### Link tải trực tiếp
+- **Video MP4 (1080×1920, 30fps, 24s, 6.1 MB)**:
   https://raw.githubusercontent.com/QTRUNGGG/hunre-bot-update/promo-tiktok/hunre-bot-tiktok-9x16.mp4
 - **Phụ đề SRT**:
   https://raw.githubusercontent.com/QTRUNGGG/hunre-bot-update/promo-tiktok/hunre-bot-tiktok-9x16.srt
