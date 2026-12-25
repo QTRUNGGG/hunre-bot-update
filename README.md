@@ -1,12 +1,12 @@
-# @hunrediem_bot — Video giới thiệu TikTok v3 (`9:16`)
+# @hunrediem_bot — Video giới thiệu TikTok v4 (`9:16` · `60fps` Morph)
 
-Bản v3 được **dựng mới 100% bằng code đồ họa sắc nét** bám sát giao diện dark mode Telegram tham khảo (không ghép ảnh chụp mờ, không khung 3D thô, không giám sát máy chủ/admin).
-
-- **Dữ liệu mẫu sạch** (*Kinh tế đại cương*, *Phòng B.204*, *SBD 042*, *KT1: 8.5 / KT2: 9.0*), giữ **logo tròn ECORE** và **mã QR vector quét thật** trỏ vào `https://t.me/hunrediem_bot`.
-- **Không TTS, không nhạc nền** — chỉ giữ **SFX nhẹ** (`-5 dB`) + **sub chữ to nổi bật** để ghép nhạc trend TikTok trực tiếp.
+Bản v4 nâng cấp lên **`60fps` mượt mà** với **hiệu ứng Morph liền mạch kiểu PowerPoint** (bỏ hoàn toàn cắt cảnh cứng):
+- **Shared-Element Morph**: logo tròn **ECORE** bay và thu phóng mượt xuyên suốt 24 giây (từ giữa Profile → thanh Top Bar Telegram → nút xanh `@hunrediem_bot` ở màn QR).
+- **Biến hình khung thẻ & trượt luồng chat liên tục**: Profile morph thẳng thành bảng điểm; luồng chat cuộn mượt qua Nhắc thi đếm ngược (thanh cam lướt mượt `1h29p → 59p → 28p`) → TKB & Học phí → bàn phím 10 nút trượt từ dưới lên (viền sáng lướt tọa độ mượt từ `Bảng điểm` → `Xem GPA` → `Thanh toán QR`) → khung tối morph màu và hình sang thẻ trắng chứa **mã QR vector quét thật** (`https://t.me/hunrediem_bot`).
+- **Dữ liệu mẫu sạch**, không giám sát máy chủ/admin, **không TTS & không nhạc nền** (chỉ giữ SFX nhẹ `-5 dB` + sub chữ to trượt êm để tự ghép nhạc trend TikTok).
 
 ### Link tải trực tiếp
-- **Video MP4 (1080×1920, 30fps, 24s, 6.1 MB)**:
+- **Video MP4 (`1080×1920`, `60fps`, `24s`, `13.6 MB`)**:
   https://raw.githubusercontent.com/QTRUNGGG/hunre-bot-update/promo-tiktok/hunre-bot-tiktok-9x16.mp4
 - **Phụ đề SRT**:
   https://raw.githubusercontent.com/QTRUNGGG/hunre-bot-update/promo-tiktok/hunre-bot-tiktok-9x16.srt
