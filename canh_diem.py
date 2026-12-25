@@ -1640,6 +1640,7 @@ def _xu_ly_restart(cid, next_offset=None):
             os.chdir(ROOT_DIR)
             sys.stdout.flush()
             sys.stderr.flush()
+            _nha_khoa_tien_trinh()
             script_path = os.path.join(ROOT_DIR, os.path.basename(__file__))
             os.execv(sys.executable, [sys.executable, "-u", script_path])
     except Exception as e:
@@ -1846,7 +1847,49 @@ def _tong_hoc_phi_hien_luu():
     return tong
 
 
+BOT_LOCK_FILE = os.path.join(ROOT_DIR, ".bot.lock")
+_BOT_LOCK_FH = None
+
+
+def _giu_khoa_tien_trinh():
+    global _BOT_LOCK_FH
+    try:
+        import fcntl
+    except ImportError:
+        return True
+    fh = open(BOT_LOCK_FILE, "a+", encoding="utf-8")
+    try:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        try:
+            fh.seek(0)
+            old_pid = fh.read().strip()
+        except Exception:
+            old_pid = "?"
+        fh.close()
+        print(f"[Lock] Bot đang chạy rồi (PID {old_pid}), hủy khởi động bản trùng!")
+        return False
+    fh.seek(0)
+    fh.truncate()
+    fh.write(str(os.getpid()))
+    fh.flush()
+    _BOT_LOCK_FH = fh
+    return True
+
+
+def _nha_khoa_tien_trinh():
+    global _BOT_LOCK_FH
+    if _BOT_LOCK_FH is not None:
+        try:
+            _BOT_LOCK_FH.close()
+        except Exception:
+            pass
+        _BOT_LOCK_FH = None
+
+
 if __name__ == "__main__":
+    if not _giu_khoa_tien_trinh():
+        sys.exit(0)
     print("Bắt đầu canh Điểm + Lịch thi + TKB (Đa người dùng) + Nghe lệnh Telegram...")
     threading.Thread(target=_bao_da_restart_neu_co, daemon=True).start()
     threading.Thread(target=_dong_bo_menu_lenh, daemon=True).start()
