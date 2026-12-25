@@ -966,6 +966,7 @@ def xu_ly_lenh(cmd):
             msg += (
                 "\n• /may — Giám sát máy chủ Termux (Admin)"
                 "\n• /users — Danh sách user & trạng thái check (Admin)"
+                "\n• /baotri [lý do | xong] — Bật/tắt & thông báo bảo trì (Admin)"
                 "\n• /restart — Khởi động lại bot từ xa (Admin)"
             )
         gui_telegram(msg)
@@ -1112,6 +1113,7 @@ def _tat_ca_users():
 
 def _gui_tele_rieng(chat_id, text, queue_on_fail=False):
     kb = _lay_keyboard(chat_id)
+    ok_all = True
     for chunk in _chia_tin_nhan(text):
         try:
             r = requests.post(
@@ -1120,13 +1122,16 @@ def _gui_tele_rieng(chat_id, text, queue_on_fail=False):
                 timeout=15,
             )
             if not r.ok:
+                ok_all = False
                 print("Lỗi Telegram:", r.text)
                 if queue_on_fail and (r.status_code >= 500 or r.status_code == 429):
                     _them_hang_doi(chat_id, chunk)
         except Exception as e:
+            ok_all = False
             print("Lỗi gửi Telegram:", e)
             if queue_on_fail:
                 _them_hang_doi(chat_id, chunk)
+    return ok_all
 
 
 def _xoa_tin_nhan(chat_id, msg_id):
@@ -1476,6 +1481,10 @@ def _lay_thong_tin_may_chu():
     lines.append(f"🌐 Cổng HUNRE: {_kiem_tra_mang_hunre()}")
     yt_txt = "Đang bật" if _trong_gio_yen_tinh() else "Ngoài giờ"
     lines.append(f"🌙 Yên tĩnh: {GIO_YEN_TINH_BAT_DAU:02d}h–{GIO_YEN_TINH_KET_THUC:02d}h ({yt_txt})")
+    bt = _doc_bao_tri()
+    if bt:
+        bt_ly_do = f" — {bt['reason']}" if bt.get("reason") else ""
+        lines.append(f"🛠 Bảo trì: Đang BẬT{bt_ly_do}")
     lines.append("")
 
     ds_users = _tat_ca_users()
@@ -1605,6 +1614,158 @@ def _xu_ly_users(cid):
             _BUSY_USERS.discard(cid)
 
 
+BAOTRI_FILE = os.path.join(ROOT_DIR, "baotri.json")
+_BAOTRI_LOCK = threading.Lock()
+
+
+def _doc_bao_tri():
+    with _BAOTRI_LOCK:
+        d = _doc_json_an_toan(BAOTRI_FILE, {})
+        if isinstance(d, dict) and d.get("active"):
+            return d
+        return {}
+
+
+def _dang_bao_tri():
+    return bool(_doc_bao_tri())
+
+
+def _luu_bao_tri(active, reason=""):
+    with _BAOTRI_LOCK:
+        if active:
+            cu = _doc_json_an_toan(BAOTRI_FILE, {})
+            since = float(cu.get("since") or time.time()) if isinstance(cu, dict) and cu.get("active") else time.time()
+            data = {"active": True, "reason": str(reason or "").strip(), "since": since}
+            _ghi_json_an_toan(BAOTRI_FILE, data, mode=0o600)
+        else:
+            if os.path.exists(BAOTRI_FILE):
+                try:
+                    os.remove(BAOTRI_FILE)
+                except OSError:
+                    pass
+
+
+def _tin_bao_tri_tu_dong(st=None):
+    st = st if isinstance(st, dict) else _doc_bao_tri()
+    ly_do = str(st.get("reason") or "").strip()
+    lines = ["🛠 Bot HUNRE hiện đang tạm bảo trì."]
+    if ly_do:
+        lines.append(f"📝 Nội dung: {ly_do}")
+    lines.append("⏳ Vui lòng chờ thông báo khi bot hoạt động trở lại nhé!")
+    return "\n".join(lines)
+
+
+def _gui_hang_loat(ds_cid, text):
+    ok_cnt = 0
+    fail_cnt = 0
+    total = len(ds_cid)
+    for i, u_cid in enumerate(ds_cid):
+        if _gui_tele_rieng(u_cid, text, queue_on_fail=True):
+            ok_cnt += 1
+        else:
+            fail_cnt += 1
+        if total > 1 and i < total - 1:
+            time.sleep(0.05)
+    return ok_cnt, fail_cnt
+
+
+def _xu_ly_bao_tri(cid, text):
+    try:
+        parts = text.split(maxsplit=1)
+        arg_raw = parts[1].strip() if len(parts) > 1 else ""
+        arg_norm = " ".join(_bo_dau_vn(arg_raw).lower().split())
+
+        if (
+            arg_norm in ("xong", "off", "tat", "mo", "het", "end", "stop")
+            or arg_norm.startswith("xong ")
+            or arg_norm.startswith("off ")
+        ):
+            note = ""
+            if arg_norm.startswith("xong ") or arg_norm.startswith("off "):
+                note = arg_raw.split(maxsplit=1)[1].strip()
+            st = _doc_bao_tri()
+            if not st:
+                _gui_tele_rieng(cid, "ℹ️ Bot hiện không ở chế độ bảo trì.")
+                return
+            downtime = _fmt_uptime(time.time() - float(st.get("since") or time.time()))
+            _luu_bao_tri(False)
+            msg_lines = ["✅ BOT HUNRE ĐÃ HOẠT ĐỘNG TRỞ LẠI!", "", "Quá trình bảo trì đã hoàn tất."]
+            if note:
+                msg_lines.append(f"📝 Ghi chú: {note}")
+            msg_lines.append("Bạn có thể sử dụng bot bình thường trở lại nhé!")
+            msg_user = "\n".join(msg_lines)
+            ds_khac = [u for u in _tat_ca_users().keys() if u != ADMIN_CHAT_ID]
+            if ds_khac:
+                ok_cnt, fail_cnt = _gui_hang_loat(ds_khac, msg_user)
+                _gui_tele_rieng(
+                    cid,
+                    f"✅ Đã TẮT chế độ bảo trì (gián đoạn ~{downtime}).\n"
+                    f"📨 Đã báo hoạt động lại: {ok_cnt}/{len(ds_khac)} user"
+                    + (f" (lỗi: {fail_cnt})" if fail_cnt else ""),
+                )
+            else:
+                _gui_tele_rieng(
+                    cid,
+                    f"✅ Đã TẮT chế độ bảo trì (gián đoạn ~{downtime}).\n"
+                    "ℹ️ Hiện chưa có user nào khác ngoài Admin.",
+                )
+            return
+
+        if arg_norm in ("status", "trangthai", "xem") or (arg_raw == "" and _dang_bao_tri()):
+            st = _doc_bao_tri()
+            if not st:
+                _gui_tele_rieng(
+                    cid,
+                    "🟢 Chế độ bảo trì hiện đang TẮT.\n"
+                    "• /baotri [lý do] — Bật bảo trì & thông báo mọi người\n"
+                    "• /baotri xong — Tắt bảo trì & báo hoạt động lại",
+                )
+            else:
+                since_ts = float(st.get("since") or time.time())
+                since_str = datetime.fromtimestamp(since_ts).strftime("%H:%M")
+                dur = _fmt_uptime(time.time() - since_ts)
+                ly_do = str(st.get("reason") or "").strip()
+                lines = [f"🛠 Chế độ bảo trì đang BẬT (từ {since_str}, khoảng {dur})."]
+                if ly_do:
+                    lines.append(f"📝 Nội dung: {ly_do}")
+                lines.append("• /baotri xong — Tắt bảo trì & báo hoạt động lại")
+                lines.append("• /baotri <ghi chú mới> — Cập nhật nội dung & gửi lại thông báo")
+                _gui_tele_rieng(cid, "\n".join(lines))
+            return
+
+        da_bat = _dang_bao_tri()
+        _luu_bao_tri(True, reason=arg_raw)
+        msg_lines = ["🛠 THÔNG BÁO BẢO TRÌ BOT HUNRE", "", "Bot tạm dừng để bảo trì/nâng cấp hệ thống."]
+        if arg_raw:
+            msg_lines.append(f"📝 Nội dung: {arg_raw}")
+        msg_lines.extend(["", "⏳ Khi nào hoạt động trở lại bot sẽ nhắn báo ngay cho bạn nhé!"])
+        msg_user = "\n".join(msg_lines)
+        ds_khac = [u for u in _tat_ca_users().keys() if u != ADMIN_CHAT_ID]
+        if ds_khac:
+            ok_cnt, fail_cnt = _gui_hang_loat(ds_khac, msg_user)
+            tieu_de = "Đã cập nhật thông báo bảo trì" if da_bat else "Đã BẬT chế độ bảo trì"
+            _gui_tele_rieng(
+                cid,
+                f"🛠 {tieu_de}.\n"
+                f"📨 Đã gửi thông báo: {ok_cnt}/{len(ds_khac)} user"
+                + (f" (lỗi: {fail_cnt})" if fail_cnt else "")
+                + "\n\n💡 User khác sẽ tạm nhận thông báo bảo trì; riêng Admin vẫn dùng mọi lệnh bình thường.\n"
+                "👉 Xong việc gõ /baotri xong để mở lại bot.",
+            )
+        else:
+            _gui_tele_rieng(
+                cid,
+                f"🛠 {'Đã cập nhật' if da_bat else 'Đã BẬT'} chế độ bảo trì.\n"
+                "ℹ️ Hiện chưa có user nào khác ngoài Admin để gửi thông báo.\n"
+                "👉 Xong việc gõ /baotri xong để mở lại bot.",
+            )
+    except Exception as e:
+        _gui_tele_rieng(cid, f"❌ Lỗi xử lý chế độ bảo trì: {e}")
+    finally:
+        with _BUSY_LOCK:
+            _BUSY_USERS.discard(cid)
+
+
 RESTART_MARKER = os.path.join(ROOT_DIR, ".restart_cid")
 
 
@@ -1672,6 +1833,7 @@ def _dong_bo_menu_lenh():
     admin_cmds = user_cmds + [
         {"command": "may", "description": "Giám sát máy chủ Termux (Admin)"},
         {"command": "users", "description": "Danh sách user & trạng thái check (Admin)"},
+        {"command": "baotri", "description": "Bật/tắt & thông báo bảo trì bot (Admin)"},
         {"command": "restart", "description": "Khởi động lại bot từ xa (Admin)"},
     ]
     try:
@@ -1729,8 +1891,18 @@ def lang_nghe_telegram():
                     if cmd_head == "/users":
                         _bat_dau_tac_vu_user(cid, _xu_ly_users, (cid,))
                         continue
+                    if cmd_head == "/baotri":
+                        _bat_dau_tac_vu_user(cid, _xu_ly_bao_tri, (cid, text))
+                        continue
                     if cmd_head == "/restart":
                         _bat_dau_tac_vu_user(cid, _xu_ly_restart, (cid, offset))
+                        continue
+
+                if cid != ADMIN_CHAT_ID and _dang_bao_tri():
+                    if cmd_head == "/login":
+                        _xoa_tin_nhan(cid, msg_id)
+                    if cmd_head != "/clear":
+                        _gui_tele_rieng(cid, _tin_bao_tri_tu_dong())
                         continue
 
                 if cmd_head == "/login":
@@ -1802,7 +1974,10 @@ def _bao_da_restart_neu_co():
             rcid = f.read().strip()
         os.remove(RESTART_MARKER)
         if rcid:
-            _gui_tele_rieng(rcid, f"✅ Bot đã khởi động lại thành công! (PID {os.getpid()})")
+            msg_rs = f"✅ Bot đã khởi động lại thành công! (PID {os.getpid()})"
+            if _dang_bao_tri():
+                msg_rs += "\n🛠 Lưu ý: chế độ bảo trì vẫn đang BẬT. Gõ /baotri xong khi sẵn sàng mở lại bot."
+            _gui_tele_rieng(rcid, msg_rs)
     except Exception as e:
         print("Lỗi gửi thông báo sau restart:", e)
 
@@ -1901,115 +2076,116 @@ if __name__ == "__main__":
     while True:
         try:
             _xa_hang_doi()
-            now_ts = time.time()
-            den_gio_api = (now_ts - lan_check_api >= PHUT_CHECK_API * 60)
-            ds_users = list(_tat_ca_users().keys())
-            ok_cnt, err_cnt = 0, 0
-            loi_khong_phai_mk = False
-            for cid in ds_users:
-                try:
-                    with _chuyen_user(cid) as u_info:
-                        if den_gio_api:
-                            if cid != ADMIN_CHAT_ID and not CHUONGTRINH_ID:
-                                ct_moi = lay_chuongtrinh_id(USER_ID)
-                                if ct_moi:
-                                    CHUONGTRINH_ID = ct_moi
-                                    users = _doc_users()
-                                    if cid in users and isinstance(users[cid], dict):
-                                        users[cid]["chuongtrinh_id"] = ct_moi
-                                        _luu_users(users)
-                            kq_log = []
-                            ds_loi = []
-                            for ten, fn in [
-                                ("Điểm", kiem_tra_diem),
-                                ("Lịch thi", kiem_tra_lichthi),
-                                ("TKB", lambda: tkb_mod.kiem_tra_tkb(goi_api, USER_ID, thong_bao)),
-                                ("Học phí", kiem_tra_hoc_phi),
-                            ]:
-                                try:
-                                    res_str = str(fn())
-                                    kq_log.append(res_str)
-                                    if res_str.lower().startswith("học phí lỗi:"):
-                                        ds_loi.append(res_str)
-                                except Exception as e:
-                                    err_str = f"{ten} lỗi: {e}"
-                                    ds_loi.append(err_str)
-                                    kq_log.append(err_str)
-                            if ds_loi:
-                                err_cnt += 1
-                                err_tom_tat = ds_loi[0]
-                                _USER_STATUS[cid] = {"ok": False, "time": time.time(), "err": err_tom_tat}
-                                co_loi_mk = False
-                                for msg_loi in ds_loi:
-                                    if _la_loi_dang_nhap(msg_loi):
-                                        co_loi_mk = True
-                                        _bao_loi_mat_khau_neu_can(cid, u_info["dir"], msg_loi)
-                                        break
-                                if not co_loi_mk:
-                                    loi_khong_phai_mk = True
+            if not _dang_bao_tri():
+                now_ts = time.time()
+                den_gio_api = (now_ts - lan_check_api >= PHUT_CHECK_API * 60)
+                ds_users = list(_tat_ca_users().keys())
+                ok_cnt, err_cnt = 0, 0
+                loi_khong_phai_mk = False
+                for cid in ds_users:
+                    try:
+                        with _chuyen_user(cid) as u_info:
+                            if den_gio_api:
+                                if cid != ADMIN_CHAT_ID and not CHUONGTRINH_ID:
+                                    ct_moi = lay_chuongtrinh_id(USER_ID)
+                                    if ct_moi:
+                                        CHUONGTRINH_ID = ct_moi
+                                        users = _doc_users()
+                                        if cid in users and isinstance(users[cid], dict):
+                                            users[cid]["chuongtrinh_id"] = ct_moi
+                                            _luu_users(users)
+                                kq_log = []
+                                ds_loi = []
+                                for ten, fn in [
+                                    ("Điểm", kiem_tra_diem),
+                                    ("Lịch thi", kiem_tra_lichthi),
+                                    ("TKB", lambda: tkb_mod.kiem_tra_tkb(goi_api, USER_ID, thong_bao)),
+                                    ("Học phí", kiem_tra_hoc_phi),
+                                ]:
+                                    try:
+                                        res_str = str(fn())
+                                        kq_log.append(res_str)
+                                        if res_str.lower().startswith("học phí lỗi:"):
+                                            ds_loi.append(res_str)
+                                    except Exception as e:
+                                        err_str = f"{ten} lỗi: {e}"
+                                        ds_loi.append(err_str)
+                                        kq_log.append(err_str)
+                                if ds_loi:
+                                    err_cnt += 1
+                                    err_tom_tat = ds_loi[0]
+                                    _USER_STATUS[cid] = {"ok": False, "time": time.time(), "err": err_tom_tat}
+                                    co_loi_mk = False
+                                    for msg_loi in ds_loi:
+                                        if _la_loi_dang_nhap(msg_loi):
+                                            co_loi_mk = True
+                                            _bao_loi_mat_khau_neu_can(cid, u_info["dir"], msg_loi)
+                                            break
+                                    if not co_loi_mk:
+                                        loi_khong_phai_mk = True
+                                else:
+                                    ok_cnt += 1
+                                    _USER_STATUS[cid] = {"ok": True, "time": time.time(), "err": ""}
+                                    _xoa_co_bao_mat_khau(u_info["dir"])
+                                print(f"[{time.strftime('%H:%M:%S')}] User {cid} | " + " | ".join(kq_log))
                             else:
-                                ok_cnt += 1
-                                _USER_STATUS[cid] = {"ok": True, "time": time.time(), "err": ""}
-                                _xoa_co_bao_mat_khau(u_info["dir"])
-                            print(f"[{time.strftime('%H:%M:%S')}] User {cid} | " + " | ".join(kq_log))
-                        else:
-                            with _QR_LOCK:
-                                han_qr = _QR_WATCH.get(cid, 0)
-                                if han_qr and now_ts > han_qr:
-                                    _QR_WATCH.pop(cid, None)
-                                    han_qr = 0
-                            if han_qr > now_ts:
-                                try:
-                                    cu_tong = _tong_hoc_phi_hien_luu()
-                                    kiem_tra_hoc_phi()
-                                    moi_tong = _tong_hoc_phi_hien_luu()
-                                    if moi_tong < cu_tong or moi_tong <= 0:
-                                        with _QR_LOCK:
-                                            _QR_WATCH.pop(cid, None)
-                                except Exception as e:
-                                    print(f"[{time.strftime('%H:%M:%S')}] Lỗi check nhanh QR user {cid}: {e}")
-                        try:
-                            kiem_tra_nhac_thi()
-                        except Exception as e:
-                            print(f"[{time.strftime('%H:%M:%S')}] Lỗi nhắc thi user {cid}: {e}")
-                        try:
-                            tkb_mod.kiem_tra_nhac_tkb(lambda m: gui_telegram(m, queue_on_fail=True), thong_bao)
-                        except Exception as e:
-                            print(f"[{time.strftime('%H:%M:%S')}] Lỗi nhắc TKB user {cid}: {e}")
-                except Exception as e:
-                    if den_gio_api:
-                        err_cnt += 1
-                        if not _la_loi_dang_nhap(e):
-                            loi_khong_phai_mk = True
-                        _USER_STATUS[cid] = {"ok": False, "time": time.time(), "err": str(e)}
-                    print(f"[{time.strftime('%H:%M:%S')}] Lỗi user {cid}: {e}")
-            if den_gio_api:
-                lan_check_api = time.time()
-                _LAST_CHECK_TIME = lan_check_api
-                _LAST_CHECK_OK = ok_cnt
-                _LAST_CHECK_ERR = err_cnt
-                if ok_cnt == 0 and err_cnt > 0 and loi_khong_phai_mk:
-                    loi_cong_lien_tiep += 1
-                    if loi_cong_lien_tiep >= 3 and not da_bao_cong_sap:
-                        da_bao_cong_sap = True
-                        cong_sap_tu = time.time()
-                        _gui_tele_rieng(
-                            ADMIN_CHAT_ID,
-                            "⚠️ Cổng HUNRE đang lỗi/bảo trì liên tục (3 lần check gần nhất đều thất bại). "
-                            "Bot vẫn đang tự thử lại, có lại sẽ báo ngay!",
-                            queue_on_fail=True,
-                        )
-                elif ok_cnt > 0:
-                    if da_bao_cong_sap:
-                        downtime = _fmt_uptime(time.time() - cong_sap_tu)
-                        _gui_tele_rieng(
-                            ADMIN_CHAT_ID,
-                            f"🟢 Cổng HUNRE đã hoạt động trở lại! (gián đoạn ~{downtime})",
-                            queue_on_fail=True,
-                        )
-                    loi_cong_lien_tiep = 0
-                    da_bao_cong_sap = False
-                    cong_sap_tu = 0.0
+                                with _QR_LOCK:
+                                    han_qr = _QR_WATCH.get(cid, 0)
+                                    if han_qr and now_ts > han_qr:
+                                        _QR_WATCH.pop(cid, None)
+                                        han_qr = 0
+                                if han_qr > now_ts:
+                                    try:
+                                        cu_tong = _tong_hoc_phi_hien_luu()
+                                        kiem_tra_hoc_phi()
+                                        moi_tong = _tong_hoc_phi_hien_luu()
+                                        if moi_tong < cu_tong or moi_tong <= 0:
+                                            with _QR_LOCK:
+                                                _QR_WATCH.pop(cid, None)
+                                    except Exception as e:
+                                        print(f"[{time.strftime('%H:%M:%S')}] Lỗi check nhanh QR user {cid}: {e}")
+                            try:
+                                kiem_tra_nhac_thi()
+                            except Exception as e:
+                                print(f"[{time.strftime('%H:%M:%S')}] Lỗi nhắc thi user {cid}: {e}")
+                            try:
+                                tkb_mod.kiem_tra_nhac_tkb(lambda m: gui_telegram(m, queue_on_fail=True), thong_bao)
+                            except Exception as e:
+                                print(f"[{time.strftime('%H:%M:%S')}] Lỗi nhắc TKB user {cid}: {e}")
+                    except Exception as e:
+                        if den_gio_api:
+                            err_cnt += 1
+                            if not _la_loi_dang_nhap(e):
+                                loi_khong_phai_mk = True
+                            _USER_STATUS[cid] = {"ok": False, "time": time.time(), "err": str(e)}
+                        print(f"[{time.strftime('%H:%M:%S')}] Lỗi user {cid}: {e}")
+                if den_gio_api:
+                    lan_check_api = time.time()
+                    _LAST_CHECK_TIME = lan_check_api
+                    _LAST_CHECK_OK = ok_cnt
+                    _LAST_CHECK_ERR = err_cnt
+                    if ok_cnt == 0 and err_cnt > 0 and loi_khong_phai_mk:
+                        loi_cong_lien_tiep += 1
+                        if loi_cong_lien_tiep >= 3 and not da_bao_cong_sap:
+                            da_bao_cong_sap = True
+                            cong_sap_tu = time.time()
+                            _gui_tele_rieng(
+                                ADMIN_CHAT_ID,
+                                "⚠️ Cổng HUNRE đang lỗi/bảo trì liên tục (3 lần check gần nhất đều thất bại). "
+                                "Bot vẫn đang tự thử lại, có lại sẽ báo ngay!",
+                                queue_on_fail=True,
+                            )
+                    elif ok_cnt > 0:
+                        if da_bao_cong_sap:
+                            downtime = _fmt_uptime(time.time() - cong_sap_tu)
+                            _gui_tele_rieng(
+                                ADMIN_CHAT_ID,
+                                f"🟢 Cổng HUNRE đã hoạt động trở lại! (gián đoạn ~{downtime})",
+                                queue_on_fail=True,
+                            )
+                        loi_cong_lien_tiep = 0
+                        da_bao_cong_sap = False
+                        cong_sap_tu = 0.0
             _canh_bao_pin_yeu()
         except Exception as e:
             print(f"[{time.strftime('%H:%M:%S')}] Lỗi vòng lặp chính: {e}")
