@@ -5,6 +5,7 @@ import os
 import re
 import time
 import unicodedata
+from collections import Counter
 
 KEY_AD = "AzzSystem"
 HE_SO_HOC_LAI = 1.5
@@ -18,7 +19,20 @@ API_BASES = {
     "TC": "https://student.hunre.edu.vn/taichinhapi/api/",
     "SV": "https://student.hunre.edu.vn/sinhvienapi/api/",
     "CMS": "https://student.hunre.edu.vn/cmsapi/api/",
+    "HLTL": "https://student.hunre.edu.vn/hoclaithilaiapi/api/",
+    "D": "https://student.hunre.edu.vn/quanlydiemapi/api/",
+    "KHCT": "https://student.hunre.edu.vn/kehoachchuongtrinhapi/api/",
 }
+
+CHUCNANG_IDS = {
+    "DKH": "6D01F8288B3146BAA9864693699E6CD0",
+    "NV": "FFAE40F92EF444F2A1506B376D7AFCD6",
+    "TRACUU": "A9CE858670AE453B90BB0A74458EFA34",
+}
+KIEUHOC_HOCDI_ID = "6B0AA24EB43A4C67A82D5C015E6267F0"
+TRACUU_MIN_DON_GIA = 200_000
+TRACUU_MAX_DON_GIA = 2_000_000
+TRACUU_CACHE_TTL_SEC = 7 * 86400
 
 FILE_CFG = "caithien_cfg.json"
 FILE_DOT_API = "dot_dkh_api_cu.json"
@@ -216,6 +230,7 @@ def lay_ctdt_dkh(api, uid):
             "action": action,
             "func": func,
             "iM": KEY_AD,
+            "strChucNang_Id": CHUCNANG_IDS["DKH"],
             "strQLSV_NguoiHoc_Id": uid,
             "strNguoiThucHien_Id": uid,
         }
@@ -236,6 +251,7 @@ def lay_ds_kehoach_dkh(api, uid, ct_id):
         "action": action,
         "func": "pkg_dangkyhoc_chung2.LayDSKeHoachDangKyHoc",
         "iM": KEY_AD,
+        "strChucNang_Id": CHUCNANG_IDS["DKH"],
         "strQLSV_NguoiHoc_Id": uid,
         "strDaoTao_ChuongTrinh_Id": ct_id,
         "strNguoiThucHien_Id": uid,
@@ -252,6 +268,7 @@ def lay_ds_hocphan_dang_to_chuc(api, uid, ct_id, kh_id):
         "action": action,
         "func": "pkg_dangkyhoc_chung3.LayDSHocPhanDangToChuc",
         "iM": KEY_AD,
+        "strChucNang_Id": CHUCNANG_IDS["DKH"],
         "strQLSV_NguoiHoc_Id": uid,
         "strDaoTao_ChuongTrinh_Id": ct_id,
         "strDangKy_KeHoachDangKy_Id": kh_id,
@@ -269,6 +286,7 @@ def lay_ds_kehoach_nguyenvong(api, uid, ct_id):
         "action": action,
         "func": "pkg_dangky_nguyenvong.LayDSKeHoachDangKyNguyenVong",
         "iM": KEY_AD,
+        "strChucNang_Id": CHUCNANG_IDS["NV"],
         "strQLSV_NguoiHoc_Id": uid,
         "strDaoTao_ChuongTrinh_Id": ct_id,
         "strNguoiThucHien_Id": uid,
@@ -279,35 +297,47 @@ def lay_ds_kehoach_nguyenvong(api, uid, ct_id):
     return rows
 
 
-def lay_ds_kieu_nguyenvong(api, uid, ct_id, kh_id):
+def lay_ds_kieu_dang_ky_nv(api, uid, ct_id, kh_nv_id):
     action = "DKH_NguyenVong_MH/DSA4BRIKKCQ0BSAvJgo4FSkkLgokCS4gIikP"
     payload = {
         "action": action,
         "func": "pkg_dangky_nguyenvong.LayDSKieuDangKyTheoKeHoach",
         "iM": KEY_AD,
+        "strChucNang_Id": CHUCNANG_IDS["NV"],
         "strQLSV_NguoiHoc_Id": uid,
         "strDaoTao_ChuongTrinh_Id": ct_id,
-        "strDangKy_KeHoachDangKy_Id": kh_id,
+        "strKeHoachNguyenVong_Id": kh_nv_id,
         "strNguoiThucHien_Id": uid,
     }
     res = api(action, payload, base_url=API_BASES["DKH"])
-    return _trich_ds_rows(res)
+    rows = _trich_ds_rows(res)
+    _log_raw_sample_once("kieu_dk_nv", rows)
+    return rows
 
 
-def lay_ds_hp_chua_dk_nguyenvong(api, uid, ct_id, kh_id, kieu_id=""):
+lay_ds_kieu_nguyenvong = lay_ds_kieu_dang_ky_nv
+
+
+def lay_ds_hocphan_chua_dang_ky(api, uid, ct_id, kh_nv_id, kieu_id=""):
     action = "DKH_NguyenVong_MH/DSA4BRIJLiIRKSAvAik0IAUgLyYKOAPP"
     payload = {
         "action": action,
         "func": "pkg_dangky_nguyenvong.LayDSHocPhanChuaDangKy",
         "iM": KEY_AD,
+        "strChucNang_Id": CHUCNANG_IDS["NV"],
         "strQLSV_NguoiHoc_Id": uid,
         "strDaoTao_ChuongTrinh_Id": ct_id,
-        "strDangKy_KeHoachDangKy_Id": kh_id,
+        "strKeHoachNguyenVong_Id": kh_nv_id,
         "strKieuHoc_Id": str(kieu_id or ""),
         "strNguoiThucHien_Id": uid,
     }
     res = api(action, payload, base_url=API_BASES["DKH"])
-    return _trich_ds_rows(res)
+    rows = _trich_ds_rows(res)
+    _log_raw_sample_once("hp_chua_dk_nv", rows)
+    return rows
+
+
+lay_ds_hp_chua_dk_nguyenvong = lay_ds_hocphan_chua_dang_ky
 
 
 def lay_tinh_trang_taichinh_dkh(api, uid, ct_id="", kh_id=""):
@@ -320,6 +350,8 @@ def lay_tinh_trang_taichinh_dkh(api, uid, ct_id="", kh_id=""):
         "action": action,
         "func": "pkg_taichinh_thongtin.LayDSTinhTrangTaiChinhDKH",
         "iM": KEY_AD,
+        "iChinh": 1,
+        "strChucNang_Id": CHUCNANG_IDS["DKH"],
         "strDaoTao_ChuongTrinh_Id": ct_id,
         "strDangKy_KeHoachDangKy_Id": kh_id,
         "strQLSV_NguoiHoc_Id": uid,
@@ -329,35 +361,132 @@ def lay_tinh_trang_taichinh_dkh(api, uid, ct_id="", kh_id=""):
     return api(action, payload, base_url=API_BASES["TC"])
 
 
-def lay_phi_theo_hocphan(api, uid, ct_id, kh_id, kieu_id="", ds_hp_id=""):
-    if isinstance(ds_hp_id, (list, tuple, set)):
-        ds_hp_id = ",".join(str(x).strip() for x in ds_hp_id if str(x).strip())
+def parse_tinh_trang_taichinh_dkh(data):
+    """Parse 3 khóa thực tế của LayDSTinhTrangTaiChinhDKH."""
+    if not isinstance(data, dict):
+        return {
+            "con_phai_nop_dot_dk": [],
+            "con_du_hien_tai": [],
+            "con_phai_nop_hien_tai": [],
+        }
+
+    def _rows(key):
+        val = data.get(key)
+        return [x for x in val if isinstance(x, dict)] if isinstance(val, list) else []
+
+    return {
+        "con_phai_nop_dot_dk": _rows("rsConPhaiNopTrongDotDK"),
+        "con_du_hien_tai": _rows("rsConDuHienTai"),
+        "con_phai_nop_hien_tai": _rows("rsConPhaiNopHienTai"),
+    }
+
+
+def lay_phi_du_kien_hoc_phan(api, uid, ct_id, kh_id, thoigian_id, hp_id, kieu_id=""):
+    ct_id = str(ct_id or "").strip()
+    kh_id = str(kh_id or "").strip()
+    thoigian_id = str(thoigian_id or "").strip()
+    hp_id = str(hp_id or "").strip()
+    kieu_id = str(kieu_id or "").strip()
+    if not (ct_id and kh_id and thoigian_id and hp_id and kieu_id):
+        return None
     action = "TC_TinhTien_MH/DSA4BRIRKSgVKSQuCS4iESkgLwPP"
     payload = {
         "action": action,
         "func": "pkg_taichinh_tinhtien.LayDSPhiTheoHocPhan",
         "iM": KEY_AD,
-        "strQLSV_NguoiHoc_Id": uid,
+        "iDuKien": 1,
         "strDaoTao_ChuongTrinh_Id": ct_id,
         "strDangKy_KeHoachDangKy_Id": kh_id,
-        "strKieuHoc_Id": str(kieu_id or ""),
-        "strDaoTao_HocPhan_Ids": str(ds_hp_id or ""),
+        "strQLSV_NguoiHoc_Id": uid,
+        "strDaoTao_ThoiGianDaoTao_Id": thoigian_id,
+        "strDaoTao_HocPhan_Id": hp_id,
+        "strDangKy_SV_LopHocPhan_Id": "",
+        "strKieuHoc_Id": kieu_id,
         "strNguoiThucHien_Id": uid,
     }
-    return api(action, payload, base_url=API_BASES["TC"])
+    res = api(action, payload, base_url=API_BASES["TC"])
+    rows = []
+    if isinstance(res, list):
+        if len(res) >= 2 and isinstance(res[1], list):
+            rows = [x for x in res[1] if isinstance(x, dict)]
+        elif res and isinstance(res[0], dict):
+            rows = [x for x in res if isinstance(x, dict)]
+    elif isinstance(res, dict):
+        if isinstance(res.get("Array"), list) and len(res["Array"]) >= 2 and isinstance(res["Array"][1], list):
+            rows = [x for x in res["Array"][1] if isinstance(x, dict)]
+        else:
+            rows = _trich_ds_rows(res)
+    _log_raw_sample_once("phi_du_kien_hp", rows)
+    if not rows:
+        return None
+    phi = _lay_so(rows[0], ("PHIPHAIDONG", "SOTIEN", "THANHTIEN", "PHAINOP"), 0.0)
+    mien = _lay_so(rows[0], ("PHIDUOCMIEN", "TEMP_PHIDUOCMIEN"), 0.0)
+    if phi <= 0:
+        return None
+    return {"phi": int(round(phi)), "mien": int(round(mien)), "kieu_id": kieu_id, "hp_id": hp_id}
+
+
+def lay_thoi_gian_dang_ky_ca_nhan(api, uid):
+    action = "DKH_ThongTin_MH/DSA4FSkuKAYoIC8FIC8mCjgCIA8pIC8P"
+    payload = {
+        "action": action,
+        "iM": KEY_AD,
+        "strChucNang_Id": CHUCNANG_IDS["TRACUU"],
+        "strQLSV_NguoiHoc_Id": uid,
+        "strNguoiThucHien_Id": uid,
+    }
+    res = api(action, payload, base_url=API_BASES["DKH"])
+    rows = _trich_ds_rows(res)
+    _log_raw_sample_once("thoigian_dk_cn", rows)
+    return rows
+
+
+def lay_ds_kehoach_dang_ky_ca_nhan(api, uid, thoigian_id):
+    action = "DKH_ThongTin_MH/DSA4BRIKJAkuICIpBSAvJgo4AiAPKSAv"
+    payload = {
+        "action": action,
+        "iM": KEY_AD,
+        "strChucNang_Id": CHUCNANG_IDS["TRACUU"],
+        "strDaoTao_ThoiGianDaoTao_Id": str(thoigian_id or ""),
+        "strQLSV_NguoiHoc_Id": uid,
+        "strNguoiThucHien_Id": uid,
+    }
+    res = api(action, payload, base_url=API_BASES["DKH"])
+    rows = _trich_ds_rows(res)
+    _log_raw_sample_once("kehoach_dk_cn", rows)
+    return rows
+
+
+def lay_ket_qua_dang_ky_lhp(api, uid, ct_id, kh_id, thoigian_id):
+    action = "DKH_Chung_MH/DSA4CiQ1EDQgBSAvJgo4DS4xCS4iESkgLwPP"
+    payload = {
+        "action": action,
+        "func": "pkg_dangkyhoc_chung.LayKetQuaDangKyLopHocPhan",
+        "iM": KEY_AD,
+        "strChucNang_Id": CHUCNANG_IDS["TRACUU"],
+        "strDaoTao_ChuongTrinh_Id": str(ct_id or ""),
+        "strDangKy_KeHoachDangKy_Id": str(kh_id or ""),
+        "strDaoTao_ThoiGianDaoTao_Id": str(thoigian_id or ""),
+        "strQLSV_NguoiHoc_Id": uid,
+        "strNguoiThucHien_Id": uid,
+    }
+    res = api(action, payload, base_url=API_BASES["DKH"])
+    rows = _trich_ds_rows(res)
+    _log_raw_sample_once("kq_dk_lhp", rows)
+    return rows
 
 
 # ============================================================
 # B. Canh đợt đăng ký qua API cổng sinh viên (theo từng user)
 # ============================================================
 
-def _chuan_hoa_hoc_phan_mo(r, loai_dot="dkh", default_kieu=""):
+def _chuan_hoa_hoc_phan_mo(r, loai_dot="dkh", default_kieu="", default_kieu_id=""):
     ma = _lay_str(r, ("MAHOCPHAN", "MA_HOCPHAN", "DAOTAO_HOCPHAN_MA", "HOCPHAN_MA", "MA")).upper()
     ten = _lay_str(r, (KEY_TEN_MON, "TENHOCPHAN", "TEN_HOCPHAN", "DAOTAO_HOCPHAN_TEN", "HOCPHAN_TEN", "TEN"))
     hp_id = _lay_str(r, ("DAOTAO_HOCPHAN_ID", "HOCPHAN_ID", "ID"))
     tc = _lay_so(r, ("HOCTRINH", "SOTINCHI", "DAOTAO_HOCPHAN_HOCTRINH", "TONGSOTINCHI", "SO_TC", "TC"), 0.0)
     kieu_ten = _lay_str(r, ("KIEUHOC_TEN", "DAOTAO_KIEUHOC_TEN", "HINHTHUCHOC_TEN", "TENKIEUHOC"), default_kieu)
-    kieu_id = _lay_str(r, ("KIEUHOC_ID", "DAOTAO_KIEUHOC_ID", "DAOTAO_KIEUHOC_MA", "KIEUDANGKY_ID"))
+    kieu_id = _lay_str(r, ("KIEUHOC_ID", "DAOTAO_KIEUHOC_ID", "DAOTAO_KIEUHOC_MA", "KIEUDANGKY_ID"), default_kieu_id)
     kt_n = _norm(kieu_ten)
     la_hl_ct = any(k in kt_n for k in ("hoc lai", "cai thien", "nang diem", "hoc bu"))
     return {
@@ -381,6 +510,7 @@ def _chuan_hoa_kehoach(r, loai="dkh"):
     )
     bat_dau = _lay_str(r, ("NGAYBATDAU", "NGAYBATDAU_DK", "THOIGIANBATDAU", "NGAYBATDAUDANGKY", "TUNGAY"))
     ket_thuc = _lay_str(r, ("NGAYKETTHUC", "NGAYKETTHUC_DK", "THOIGIANKETTHUC", "NGAYKETTHUCDANGKY", "DENNGAY"))
+    thoigian_id = _lay_str(r, ("DAOTAO_THOIGIANDAOTAO_ID", "THOIGIANDAOTAO_ID"))
     return {
         "key": f"{loai}:{pid}" if pid else f"{loai}:{_norm(ten)}",
         "loai": loai,
@@ -388,32 +518,14 @@ def _chuan_hoa_kehoach(r, loai="dkh"):
         "ten": ten,
         "bat_dau": bat_dau,
         "ket_thuc": ket_thuc,
+        "thoigian_id": thoigian_id,
         "hoc_phan": [],
         "kieu_dk": [],
         "phi_hp": {},
     }
 
 
-def _trich_phi_hp_map(res):
-    """Chuyển kết quả LayDSPhiTheoHocPhan thành dict {ma_or_id: {phi, don_gia, tc, raw}}."""
-    out = {}
-    for r in _trich_ds_rows(res):
-        ma = _lay_str(r, ("MAHOCPHAN", "DAOTAO_HOCPHAN_MA", "HOCPHAN_MA", "MA")).upper()
-        hp_id = _lay_str(r, ("DAOTAO_HOCPHAN_ID", "HOCPHAN_ID"))
-        phi = _lay_so(r, ("SOTIEN", "THANHTIEN", "PHAINOP", "HOCPHI", "MUCTHU", "TIEN"), 0.0)
-        don_gia = _lay_so(r, ("DONGIA", "DONGIA_TINCHI", "MUCDONG", "DONGIA_TC"), 0.0)
-        tc = _lay_so(r, ("HOCTRINH", "SOTINCHI", "TONGSOTINCHI", "SO_TC", "TC"), 0.0)
-        if phi <= 0 and don_gia <= 0:
-            continue
-        info = {"phi": phi, "don_gia": don_gia, "tc": tc, "kieu_ten": _lay_str(r, ("KIEUHOC_TEN", "DAOTAO_KIEUHOC_TEN"))}
-        if ma:
-            out[ma] = info
-        if hp_id:
-            out[hp_id] = info
-    return out
-
-
-def lay_trang_thai_dot_api(api, uid, ct_id):
+def lay_trang_thai_dot_api(api, uid, ct_id, match_hp_keys=None):
     """Đọc trạng thái hiện tại của cả #dangkyhoc và #nguyenvong (Read-Only)."""
     ct_id = str(ct_id or "").strip()
     if not ct_id:
@@ -428,6 +540,7 @@ def lay_trang_thai_dot_api(api, uid, ct_id):
         return {"ct_id": "", "dot_list": dot_list, "open_map": open_map, "phi_hp_map": {}, "errors": errors}
 
     phi_hp_map = {}
+    match_set = {str(x).strip().upper() for x in (match_hp_keys or ()) if str(x).strip()}
 
     # 1. #dangkyhoc
     try:
@@ -458,7 +571,7 @@ def lay_trang_thai_dot_api(api, uid, ct_id):
             if kh["id"]:
                 kieu_list = []
                 try:
-                    kieu_list = lay_ds_kieu_nguyenvong(api, uid, ct_id, kh["id"])
+                    kieu_list = lay_ds_kieu_dang_ky_nv(api, uid, ct_id, kh["id"])
                     kh["kieu_dk"] = kieu_list
                 except Exception as e:
                     errors[f"nv_kieu:{kh['id']}"] = str(e)
@@ -471,6 +584,13 @@ def lay_trang_thai_dot_api(api, uid, ct_id):
                     if kid and any(x in kt_n for x in ("hoc lai", "cai thien", "nang diem")):
                         kieu_targets.append((kid, kten))
                 if not kieu_targets:
+                    for k_row in kieu_list:
+                        kid = _lay_str(k_row, ("ID", "KIEUHOC_ID", "DAOTAO_KIEUHOC_ID", "KIEUDANGKY_ID"))
+                        kma = _lay_str(k_row, ("MA", "KIEUHOC_MA", "DAOTAO_KIEUHOC_MA")).upper()
+                        kten = _lay_str(k_row, ("TEN", "KIEUHOC_TEN", "DAOTAO_KIEUHOC_TEN", "MOTA"))
+                        if kid and kid != KIEUHOC_HOCDI_ID and kma != "HOCDI":
+                            kieu_targets.append((kid, kten))
+                if not kieu_targets:
                     if kieu_list:
                         first = kieu_list[0]
                         kieu_targets.append((
@@ -480,27 +600,51 @@ def lay_trang_thai_dot_api(api, uid, ct_id):
                     else:
                         kieu_targets.append(("", ""))
 
+                fee_calls = 0
+                fee_seen = set()
                 for kid, kten in kieu_targets:
                     try:
-                        raw_hps = lay_ds_hp_chua_dk_nguyenvong(api, uid, ct_id, kh["id"], kid)
-                        hp_ids = []
+                        raw_hps = lay_ds_hocphan_chua_dang_ky(api, uid, ct_id, kh["id"], kid)
                         for rh in raw_hps:
-                            hp = _chuan_hoa_hoc_phan_mo(rh, "nv", default_kieu=kten)
+                            hp = _chuan_hoa_hoc_phan_mo(rh, "nv", default_kieu=kten, default_kieu_id=kid)
                             kh["hoc_phan"].append(hp)
-                            if hp["hp_id"]:
-                                hp_ids.append(hp["hp_id"])
                             if hp["ma"]:
                                 old = open_map.get(hp["ma"])
                                 if not old or (hp["la_hoc_lai_cai_thien"] and not old.get("la_hoc_lai_cai_thien")):
                                     open_map[hp["ma"]] = hp
-                        if hp_ids:
-                            try:
-                                res_phi = lay_phi_theo_hocphan(api, uid, ct_id, kh["id"], kid, hp_ids)
-                                pmap = _trich_phi_hp_map(res_phi)
-                                kh["phi_hp"].update(pmap)
-                                phi_hp_map.update(pmap)
-                            except Exception:
-                                pass
+                            if (
+                                match_set
+                                and kh["thoigian_id"]
+                                and kid
+                                and hp["hp_id"]
+                                and fee_calls < 12
+                                and (hp["hp_id"], kid) not in fee_seen
+                                and (
+                                    (hp["ma"] and hp["ma"].upper() in match_set)
+                                    or hp["hp_id"].upper() in match_set
+                                )
+                            ):
+                                fee_seen.add((hp["hp_id"], kid))
+                                fee_calls += 1
+                                try:
+                                    fee_info = lay_phi_du_kien_hoc_phan(
+                                        api, uid, ct_id, kh["id"], kh["thoigian_id"], hp["hp_id"], kid
+                                    )
+                                    if fee_info:
+                                        entry = {
+                                            "phi": fee_info["phi"],
+                                            "mien": fee_info["mien"],
+                                            "don_gia": 0,
+                                            "tc": hp["tc"],
+                                            "kieu_ten": kten,
+                                        }
+                                        if hp["ma"]:
+                                            kh["phi_hp"][hp["ma"]] = entry
+                                            phi_hp_map[hp["ma"]] = entry
+                                        kh["phi_hp"][hp["hp_id"]] = entry
+                                        phi_hp_map[hp["hp_id"]] = entry
+                                except Exception:
+                                    pass
                     except Exception as e:
                         errors[f"nv_hp:{kh['id']}:{kid}"] = str(e)
             dot_list.append(kh)
@@ -952,14 +1096,19 @@ def doc_cfg_caithien():
     return _doc_json_an_toan(FILE_CFG, {})
 
 
+def luu_cfg_caithien(cfg):
+    data = cfg if isinstance(cfg, dict) else {}
+    _ghi_json_an_toan(FILE_CFG, data)
+    return data
+
+
 def luu_ctdt_cache(ct_id):
     ct_id = str(ct_id or "").strip()
     if not ct_id or ct_id == "__CHUONGTRINH_ID__":
         return doc_cfg_caithien()
     cfg = doc_cfg_caithien()
     cfg["chuongtrinh_id"] = ct_id
-    _ghi_json_an_toan(FILE_CFG, cfg)
-    return cfg
+    return luu_cfg_caithien(cfg)
 
 
 def luu_don_gia_thu_cong(don_gia_tc):
@@ -968,8 +1117,195 @@ def luu_don_gia_thu_cong(don_gia_tc):
         cfg.pop("don_gia_tc", None)
     else:
         cfg["don_gia_tc"] = int(round(float(don_gia_tc)))
-    _ghi_json_an_toan(FILE_CFG, cfg)
-    return cfg
+    return luu_cfg_caithien(cfg)
+
+
+def doc_don_gia_auto_cache(cfg=None, now_ts=None):
+    cfg = doc_cfg_caithien() if cfg is None else cfg
+    if not isinstance(cfg, dict):
+        return None
+    dg = _to_int(cfg.get("don_gia_auto_tc"), 0)
+    ts = _to_float(cfg.get("don_gia_auto_ts"), 0.0)
+    if dg <= 0 or ts <= 0:
+        return None
+    now = time.time() if now_ts is None else float(now_ts)
+    if (now - ts) > TRACUU_CACHE_TTL_SEC:
+        return None
+    if not (TRACUU_MIN_DON_GIA <= dg <= TRACUU_MAX_DON_GIA):
+        return None
+    ky_label = str(cfg.get("don_gia_auto_ky") or "").strip()
+    mo_ta = f"Tự suy từ lịch sử ĐK ({ky_label})" if ky_label else "Tự suy từ lịch sử ĐK"
+    return {
+        "don_gia_tc": dg,
+        "nguon": "tracuu_cache",
+        "ky_label": ky_label,
+        "mo_ta": mo_ta,
+    }
+
+
+def luu_don_gia_auto_cache(don_gia, ky_label=""):
+    dg = _to_int(don_gia, 0)
+    if dg <= 0:
+        return doc_cfg_caithien()
+    cfg = doc_cfg_caithien()
+    if not isinstance(cfg, dict):
+        cfg = {}
+    cfg["don_gia_auto_tc"] = dg
+    cfg["don_gia_auto_ts"] = int(time.time())
+    cfg["don_gia_auto_ky"] = str(ky_label or "").strip()
+    return luu_cfg_caithien(cfg)
+
+
+def xoa_don_gia_auto_cache():
+    cfg = doc_cfg_caithien()
+    if not isinstance(cfg, dict):
+        return {}
+    cfg.pop("don_gia_auto_tc", None)
+    cfg.pop("don_gia_auto_ts", None)
+    cfg.pop("don_gia_auto_ky", None)
+    return luu_cfg_caithien(cfg)
+
+
+def _thoigian_sort_key(row):
+    tg_id = _lay_str(row, ("ID", "DAOTAO_THOIGIANDAOTAO_ID", "THOIGIANDAOTAO_ID"))
+    label = _lay_str(row, ("THOIGIAN", "TEN", "DAOTAO_THOIGIANDAOTAO_TEN", "THOIGIANDAOTAO_TEN", "MOTA"))
+    norm_lbl = _norm(label)
+    nam_raw = _lay_str(row, ("NAMHOC", "DAOTAO_THOIGIANDAOTAO_NAMHOC"))
+    m_nam = re.search(r"(20\d{2})", nam_raw) or re.search(r"(20\d{2})", norm_lbl)
+    nam_i = int(m_nam.group(1)) if m_nam else 0
+
+    ky_i = _to_int(row.get("HOCKY") or row.get("DAOTAO_THOIGIANDAOTAO_KY"), 0)
+    if ky_i <= 0:
+        m_ky = (
+            re.search(r"(?:hk|hoc\s*ky|ki|ky)\s*([123])", norm_lbl)
+            or re.search(r"20\d{2}\s*[-–/_]\s*20\d{2}\s*[-–/_]\s*([123])", norm_lbl)
+        )
+        ky_i = int(m_ky.group(1)) if m_ky else 0
+    return (nam_i, ky_i, label, tg_id)
+
+
+def _build_tc_maps_from_gpa(gpa_data):
+    tc_by_ma = {}
+    tc_by_id = {}
+    if not isinstance(gpa_data, dict):
+        return tc_by_ma, tc_by_id
+    for rs_name, rows in gpa_data.items():
+        if rs_name in ("rsDiemThanhPhan", "rsDiemTrungBinhChung") or not isinstance(rows, list):
+            continue
+        for r in rows:
+            if not isinstance(r, dict):
+                continue
+            tc = _lay_so(r, ("HOCTRINH", "SOTINCHI", "DAOTAO_HOCPHAN_HOCTRINH", "TONGSOTINCHI", "SO_TC", "TC"), 0.0)
+            if tc <= 0:
+                continue
+            ma = _lay_str(r, ("DAOTAO_HOCPHAN_MA", "MAHOCPHAN")).upper()
+            hp_id = _lay_str(r, ("DAOTAO_HOCPHAN_ID", "HOCPHAN_ID")).upper()
+            if ma:
+                tc_by_ma[ma] = tc
+            if hp_id:
+                tc_by_id[hp_id] = tc
+    return tc_by_ma, tc_by_id
+
+
+def suy_don_gia_tu_tracuu(api, uid, ct_id, gpa_data=None, force_refresh=False, cfg=None):
+    """Tự suy đơn giá 1 TC thường từ lịch sử đăng ký #tracuu (cache 7 ngày theo từng user)."""
+    if not force_refresh:
+        cached = doc_don_gia_auto_cache(cfg=cfg)
+        if cached:
+            return cached
+    if not uid:
+        return None
+
+    tc_by_ma, tc_by_id = _build_tc_maps_from_gpa(gpa_data)
+    try:
+        tg_rows = lay_thoi_gian_dang_ky_ca_nhan(api, uid)
+    except Exception:
+        return None
+
+    tg_items = []
+    seen_tg = set()
+    for r in tg_rows or []:
+        if not isinstance(r, dict):
+            continue
+        key = _thoigian_sort_key(r)
+        tg_id = key[3]
+        if not tg_id or tg_id in seen_tg:
+            continue
+        seen_tg.add(tg_id)
+        tg_items.append(key)
+    tg_items.sort(reverse=True)
+
+    had_error = False
+    for _nam_i, _ky_i, tg_label, tg_id in tg_items[:3]:
+        try:
+            kh_rows = lay_ds_kehoach_dang_ky_ca_nhan(api, uid, tg_id)
+        except Exception:
+            had_error = True
+            continue
+
+        unit_prices = []
+        for kh_row in kh_rows or []:
+            if not isinstance(kh_row, dict):
+                continue
+            kh_id = _lay_str(kh_row, ("ID", "DANGKY_KEHOACHDANGKY_ID", "KEHOACHDANGKY_ID"))
+            if not kh_id:
+                continue
+            kh_ct_id = _lay_str(kh_row, ("DAOTAO_CHUONGTRINH_ID", "CHUONGTRINH_ID")) or str(ct_id or "").strip()
+            try:
+                lhp_rows = lay_ket_qua_dang_ky_lhp(api, uid, kh_ct_id, kh_id, tg_id)
+            except Exception:
+                had_error = True
+                continue
+
+            for r in lhp_rows or []:
+                if not isinstance(r, dict):
+                    continue
+                kieu_ma = _lay_str(r, ("KIEUHOC_MA", "DAOTAO_KIEUHOC_MA")).upper()
+                kieu_id = _lay_str(r, ("KIEUHOC_ID", "DAOTAO_KIEUHOC_ID"))
+                if kieu_ma != "HOCDI" and kieu_id != KIEUHOC_HOCDI_ID:
+                    continue
+
+                phi_goc = _lay_so(r, ("PHIBANDAU", "PHIGOC", "HOCPHIGOC", "DONGIA_TONG", "TONGPHI"), 0.0)
+                phi_dong = _lay_so(r, ("PHIPHAIDONG", "SOTIEN", "PHAINOP", "HOCPHI", "THANHTIEN"), 0.0)
+                mien = _lay_so(r, ("TEMP_PHIDUOCMIEN", "PHIDUOCMIEN"), 0.0)
+                if phi_goc > 0:
+                    phi_co_so = phi_goc
+                elif mien > 0:
+                    phi_co_so = phi_dong + mien
+                else:
+                    phi_co_so = phi_dong
+                if phi_co_so <= 0:
+                    continue
+
+                tc = _lay_so(r, ("HOCTRINH", "SOTINCHI", "DAOTAO_HOCPHAN_HOCTRINH", "TONGSOTINCHI", "SO_TC", "TC"), 0.0)
+                if tc <= 0:
+                    ma = _lay_str(r, ("DAOTAO_HOCPHAN_MA", "MAHOCPHAN", "MA_HOCPHAN", "HOCPHAN_MA")).upper()
+                    hp_id = _lay_str(r, ("DAOTAO_HOCPHAN_ID", "HOCPHAN_ID")).upper()
+                    tc = tc_by_ma.get(ma, 0.0) or tc_by_id.get(hp_id, 0.0)
+                if tc <= 0:
+                    continue
+
+                unit = int(round(phi_co_so / tc))
+                if TRACUU_MIN_DON_GIA <= unit <= TRACUU_MAX_DON_GIA:
+                    unit_prices.append(unit)
+
+        if unit_prices:
+            counts = Counter(unit_prices)
+            max_cnt = max(counts.values())
+            modes = [val for val, cnt in counts.items() if cnt == max_cnt]
+            don_gia = int(modes[0]) if len(modes) == 1 else _median(modes)
+            luu_don_gia_auto_cache(don_gia, tg_label)
+            mo_ta = f"Tự suy từ lịch sử ĐK ({tg_label})" if tg_label else "Tự suy từ lịch sử ĐK"
+            return {
+                "don_gia_tc": don_gia,
+                "nguon": "tracuu_auto",
+                "ky_label": tg_label,
+                "mo_ta": mo_ta,
+            }
+
+    if force_refresh and not had_error:
+        xoa_don_gia_auto_cache()
+    return None
 
 
 def parse_don_gia(text):
@@ -1083,7 +1419,9 @@ def _gom_dong_taichinh(data):
         return [x for x in data if isinstance(x, dict)]
     if isinstance(data, dict):
         rows = []
-        for v in data.values():
+        for k, v in data.items():
+            if k == "rsConDuHienTai":
+                continue
             if isinstance(v, list):
                 rows.extend(x for x in v if isinstance(x, dict))
         return rows
@@ -1096,15 +1434,25 @@ def uoc_luong_don_gia_tc(
     tc_theo_ky=None,
     phi_hp_map=None,
     cfg=None,
+    tracuu_info=None,
+    allow_tracuu_cache=True,
 ):
-    """Suy đơn giá 1 tín chỉ thường theo chuỗi ưu tiên: manual -> API phí HP -> taichinhapi -> fallback kỳ."""
+    """Suy đơn giá 1 tín chỉ thường theo chuỗi ưu tiên: manual -> #tracuu -> API phí HP -> taichinhapi -> fallback kỳ."""
     cfg = doc_cfg_caithien() if cfg is None else cfg
     if isinstance(cfg, dict):
         dg_tay = _to_int(cfg.get("don_gia_tc"), 0)
         if dg_tay > 0:
             return {"don_gia_tc": dg_tay, "nguon": "manual", "mo_ta": "Đơn giá tự cài (/dongia)"}
 
-    # Ưu tiên 2: Học phí trực tiếp từ API nguyện vọng (nếu có)
+    # Ưu tiên 2: Tự suy từ lịch sử đăng ký #tracuu (hoặc cache 7 ngày nếu được phép)
+    if isinstance(tracuu_info, dict) and _to_int(tracuu_info.get("don_gia_tc"), 0) > 0:
+        return tracuu_info
+    if allow_tracuu_cache:
+        cached = doc_don_gia_auto_cache(cfg=cfg)
+        if cached:
+            return cached
+
+    # Ưu tiên 3: Học phí trực tiếp từ API nguyện vọng (nếu có)
     if isinstance(phi_hp_map, dict) and phi_hp_map:
         dg_api = []
         for info in phi_hp_map.values():
@@ -1125,7 +1473,7 @@ def uoc_luong_don_gia_tc(
         if dg_api:
             return {"don_gia_tc": _median(dg_api), "nguon": "api_phi_hp", "mo_ta": "Suy từ API phí học phần"}
 
-    # Ưu tiên 3: Tự động suy từ taichinhapi (lay_thong_tin_hoc_phi + LayDSTinhTrangTaiChinhDKH)
+    # Ưu tiên 4: Tự động suy từ taichinhapi (lay_thong_tin_hoc_phi + LayDSTinhTrangTaiChinhDKH)
     all_rows = _gom_dong_taichinh(taichinh_data) + _gom_dong_taichinh(taichinh_dkh_data)
     dg_truc_tiep = []
     dg_tu_tc = []
@@ -1274,6 +1622,7 @@ def tao_bao_cao_cai_thien(
     dot_state=None,
     gpa_muc_tieu=None,
     cfg=None,
+    tracuu_info=None,
 ):
     """Tạo báo cáo gọn /caithien [gpa] gồm lọc GDTC/GDQP, gom nhóm môn C, giả lập B+/A & học phí 1,5x."""
     pt = phan_tich_bang_diem(gpa_data)
@@ -1287,6 +1636,7 @@ def tao_bao_cao_cai_thien(
         tc_theo_ky=pt["tc_theo_ky"],
         phi_hp_map=phi_hp_map,
         cfg=cfg,
+        tracuu_info=tracuu_info,
     )
     don_gia_tc = dg_info["don_gia_tc"]
 
@@ -1374,6 +1724,7 @@ def tao_tom_tat_dot_moi(
     taichinh_dkh_data=None,
     phi_hp_map=None,
     cfg=None,
+    tracuu_info=None,
 ):
     """Tạo thông báo gọn cá nhân hóa khi phát hiện đợt mở API mới."""
     lines = []
@@ -1399,6 +1750,7 @@ def tao_tom_tat_dot_moi(
             tc_theo_ky=pt["tc_theo_ky"],
             phi_hp_map=phi_hp_map,
             cfg=cfg,
+            tracuu_info=tracuu_info,
         )
         don_gia_tc = dg_info["don_gia_tc"]
 

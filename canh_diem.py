@@ -1016,6 +1016,22 @@ def _lay_du_lieu_phu_caithien(ct_id="", dot_list=None):
     return tc_data, tc_dkh_data
 
 
+def _lay_match_hp_keys(gpa_data):
+    if gpa_data is None:
+        return set()
+    try:
+        pt = caithien_mod.phan_tich_bang_diem(gpa_data)
+    except Exception:
+        return set()
+    keys = set()
+    for m in pt["mon_f_gpa"] + pt["mon_f_khong_gpa"] + pt["mon_cai_thien"]:
+        if m.get("ma"):
+            keys.add(m["ma"])
+        if m.get("hp_id"):
+            keys.add(m["hp_id"])
+    return keys
+
+
 def _kiem_tra_dot_dk_user():
     ct_id = _lay_ctdt_hoac_cap_nhat()
     res = caithien_mod.kiem_tra_dot_api_user(goi_api, USER_ID, ct_id, _trong_gio_yen_tinh)
@@ -1031,6 +1047,15 @@ def _kiem_tra_dot_dk_user():
             gpa_data = lay_du_lieu_gpa()
         except Exception:
             pass
+        cfg = caithien_mod.doc_cfg_caithien()
+        tracuu_info = None
+        if not (isinstance(cfg, dict) and int(cfg.get("don_gia_tc") or 0) > 0):
+            try:
+                tracuu_info = caithien_mod.suy_don_gia_tu_tracuu(
+                    goi_api, USER_ID, ct_dung, gpa_data=gpa_data, force_refresh=False, cfg=cfg
+                )
+            except Exception:
+                tracuu_info = None
         tc_data, tc_dkh_data = _lay_du_lieu_phu_caithien(ct_dung, res.get("hien_tai"))
         noi_dung = caithien_mod.tao_tom_tat_dot_moi(
             dot_moi=moi,
@@ -1038,6 +1063,8 @@ def _kiem_tra_dot_dk_user():
             taichinh_data=tc_data,
             taichinh_dkh_data=tc_dkh_data,
             phi_hp_map=res.get("phi_hp_map"),
+            cfg=cfg,
+            tracuu_info=tracuu_info,
         )
         thong_bao("🎉 MỞ ĐỢT ĐĂNG KÝ HỌC LẠI / CẢI THIỆN!", noi_dung)
     if "ctdt" in errors and not res.get("hien_tai"):
@@ -1100,15 +1127,27 @@ def xu_ly_lenh(raw_text):
                     gui_telegram("⚠️ GPA mục tiêu phải nằm trong khoảng 0 < GPA ≤ 4.0 (ví dụ: /caithien 3.2).")
                     return
             gpa_data = lay_du_lieu_gpa()
+            match_hp_keys = _lay_match_hp_keys(gpa_data)
             dot_state = None
             ct_id = ""
             try:
                 ct_id = _lay_ctdt_hoac_cap_nhat()
-                dot_state = caithien_mod.lay_trang_thai_dot_api(goi_api, USER_ID, ct_id)
+                dot_state = caithien_mod.lay_trang_thai_dot_api(
+                    goi_api, USER_ID, ct_id, match_hp_keys=match_hp_keys
+                )
                 if dot_state and dot_state.get("ct_id") and (not CHUONGTRINH_ID or CHUONGTRINH_ID == "__CHUONGTRINH_ID__"):
                     ct_id = _luu_ctdt_cache(dot_state["ct_id"])
             except Exception:
                 dot_state = None
+            cfg = caithien_mod.doc_cfg_caithien()
+            tracuu_info = None
+            if not (isinstance(cfg, dict) and int(cfg.get("don_gia_tc") or 0) > 0):
+                try:
+                    tracuu_info = caithien_mod.suy_don_gia_tu_tracuu(
+                        goi_api, USER_ID, ct_id, gpa_data=gpa_data, force_refresh=False, cfg=cfg
+                    )
+                except Exception:
+                    tracuu_info = None
             tc_data, tc_dkh_data = _lay_du_lieu_phu_caithien(ct_id, (dot_state or {}).get("dot_list"))
             gui_telegram(
                 caithien_mod.tao_bao_cao_cai_thien(
@@ -1117,6 +1156,8 @@ def xu_ly_lenh(raw_text):
                     taichinh_dkh_data=tc_dkh_data,
                     dot_state=dot_state,
                     gpa_muc_tieu=gpa_muc_tieu,
+                    cfg=cfg,
+                    tracuu_info=tracuu_info,
                 )
             )
         except Exception as e:
@@ -1142,17 +1183,69 @@ def xu_ly_lenh(raw_text):
                 return
             if mode == "auto":
                 caithien_mod.luu_don_gia_thu_cong(None)
-            tc_data, tc_dkh_data = _lay_du_lieu_phu_caithien()
-            tc_theo_ky = {}
-            try:
-                tc_theo_ky = caithien_mod.phan_tich_bang_diem(lay_du_lieu_gpa())["tc_theo_ky"]
-            except Exception:
-                pass
-            info = caithien_mod.uoc_luong_don_gia_tc(
-                taichinh_data=tc_data,
-                taichinh_dkh_data=tc_dkh_data,
-                tc_theo_ky=tc_theo_ky,
-            )
+                gpa_data = None
+                tc_theo_ky = {}
+                try:
+                    gpa_data = lay_du_lieu_gpa()
+                    tc_theo_ky = caithien_mod.phan_tich_bang_diem(gpa_data)["tc_theo_ky"]
+                except Exception:
+                    pass
+                ct_id = ""
+                try:
+                    ct_id = _lay_ctdt_hoac_cap_nhat()
+                except Exception:
+                    ct_id = ""
+                tracuu_info = None
+                try:
+                    tracuu_info = caithien_mod.suy_don_gia_tu_tracuu(
+                        goi_api, USER_ID, ct_id, gpa_data=gpa_data, force_refresh=True
+                    )
+                except Exception:
+                    tracuu_info = None
+                if tracuu_info:
+                    info = tracuu_info
+                else:
+                    tc_data, tc_dkh_data = _lay_du_lieu_phu_caithien()
+                    info = caithien_mod.uoc_luong_don_gia_tc(
+                        taichinh_data=tc_data,
+                        taichinh_dkh_data=tc_dkh_data,
+                        tc_theo_ky=tc_theo_ky,
+                        allow_tracuu_cache=False,
+                    )
+            else:
+                cfg = caithien_mod.doc_cfg_caithien()
+                if isinstance(cfg, dict) and int(cfg.get("don_gia_tc") or 0) > 0:
+                    info = caithien_mod.uoc_luong_don_gia_tc(cfg=cfg)
+                else:
+                    gpa_data = None
+                    tc_theo_ky = {}
+                    try:
+                        gpa_data = lay_du_lieu_gpa()
+                        tc_theo_ky = caithien_mod.phan_tich_bang_diem(gpa_data)["tc_theo_ky"]
+                    except Exception:
+                        pass
+                    ct_id = ""
+                    try:
+                        ct_id = _lay_ctdt_hoac_cap_nhat()
+                    except Exception:
+                        ct_id = ""
+                    tracuu_info = None
+                    try:
+                        tracuu_info = caithien_mod.suy_don_gia_tu_tracuu(
+                            goi_api, USER_ID, ct_id, gpa_data=gpa_data, force_refresh=False, cfg=cfg
+                        )
+                    except Exception:
+                        tracuu_info = None
+                    if tracuu_info:
+                        info = tracuu_info
+                    else:
+                        tc_data, tc_dkh_data = _lay_du_lieu_phu_caithien()
+                        info = caithien_mod.uoc_luong_don_gia_tc(
+                            taichinh_data=tc_data,
+                            taichinh_dkh_data=tc_dkh_data,
+                            tc_theo_ky=tc_theo_ky,
+                            cfg=cfg,
+                        )
             prefix = "✅ Đã chuyển về chế độ tự suy đơn giá.\n" if mode == "auto" else "💰 Đơn giá tín chỉ\n"
             if info["don_gia_tc"] > 0:
                 dg = info["don_gia_tc"]
