@@ -13,6 +13,7 @@ from datetime import datetime
 import requests
 import auth_mod
 import tkb_mod
+import caithien_mod
 
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -133,6 +134,7 @@ MENU_KEYBOARD = {
         [{"text": "📆 TKB tuần sau"}, {"text": "📝 Lịch thi"}],
         [{"text": "📊 Bảng điểm"}, {"text": "🎓 Xem GPA"}],
         [{"text": "💰 Học phí"}, {"text": "💳 Thanh toán QR"}],
+        [{"text": "🎯 Học cải thiện"}],
         [{"text": "🔐 Đăng nhập"}, {"text": "🚪 Đăng xuất"}],
         [{"text": "🧹 Xóa tin nhắn"}],
     ],
@@ -147,6 +149,7 @@ ADMIN_MENU_KEYBOARD = {
         [{"text": "📆 TKB tuần sau"}, {"text": "📝 Lịch thi"}],
         [{"text": "📊 Bảng điểm"}, {"text": "🎓 Xem GPA"}],
         [{"text": "💰 Học phí"}, {"text": "💳 Thanh toán QR"}],
+        [{"text": "🎯 Học cải thiện"}],
         [{"text": "🔐 Đăng nhập"}, {"text": "🚪 Đăng xuất"}],
         [{"text": "🧹 Xóa tin nhắn"}, {"text": "🖥 Máy chủ"}],
     ],
@@ -164,6 +167,7 @@ NUT_LENH = {
     "🎓 Xem GPA": "/gpa",
     "💰 Học phí": "/hocphi",
     "💳 Thanh toán QR": "/thanhtoan",
+    "🎯 Học cải thiện": "/caithien",
     "🧹 Xóa tin nhắn": "/clear",
     "🔐 Đăng nhập": "/login",
     "🚪 Đăng xuất": "/logout",
@@ -945,8 +949,101 @@ def format_gpa(data):
     return "\n".join(lines)
 
 
-def xu_ly_lenh(cmd):
-    cmd = cmd.strip().lower().split()[0].split("@")[0]
+def _lay_ctdt_hoac_cap_nhat():
+    global CHUONGTRINH_ID
+    ct_id = str(CHUONGTRINH_ID or "").strip()
+    if ct_id:
+        return ct_id
+    ct_moi = caithien_mod.lay_ctdt_dkh(goi_api, USER_ID)
+    if ct_moi:
+        CHUONGTRINH_ID = ct_moi
+        try:
+            cid = str(TELE_CHAT_ID)
+            users = _doc_users()
+            if cid in users and isinstance(users[cid], dict):
+                users[cid]["chuongtrinh_id"] = ct_moi
+                _luu_users(users)
+        except Exception:
+            pass
+    return ct_moi or ""
+
+
+def _lay_du_lieu_phu_caithien():
+    tc_data = None
+    tc_dkh_data = None
+    try:
+        tc_data = lay_thong_tin_hoc_phi()
+    except Exception:
+        pass
+    try:
+        tc_dkh_data = caithien_mod.lay_tinh_trang_taichinh_dkh(goi_api, USER_ID)
+    except Exception:
+        pass
+    return tc_data, tc_dkh_data
+
+
+def _kiem_tra_dot_dk_user():
+    global CHUONGTRINH_ID
+    ct_id = _lay_ctdt_hoac_cap_nhat()
+    res = caithien_mod.kiem_tra_dot_api_user(goi_api, USER_ID, ct_id, _trong_gio_yen_tinh)
+    if res.get("ct_id") and not CHUONGTRINH_ID:
+        CHUONGTRINH_ID = res["ct_id"]
+    moi = res.get("moi") or []
+    errors = res.get("errors") or {}
+    if moi:
+        gpa_data = None
+        try:
+            gpa_data = lay_du_lieu_gpa()
+        except Exception:
+            pass
+        tc_data, tc_dkh_data = _lay_du_lieu_phu_caithien()
+        noi_dung = caithien_mod.tao_tom_tat_dot_moi(
+            dot_moi=moi,
+            gpa_data=gpa_data,
+            taichinh_data=tc_data,
+            taichinh_dkh_data=tc_dkh_data,
+            phi_hp_map=res.get("phi_hp_map"),
+        )
+        thong_bao("🎉 MỞ ĐỢT ĐĂNG KÝ HỌC LẠI / CẢI THIỆN!", noi_dung)
+    if "ctdt" in errors and not res.get("hien_tai"):
+        return f"ĐK Học lỗi: {errors['ctdt']}"
+    if "dkh" in errors and "nv" in errors:
+        return f"ĐK Học lỗi: {errors['dkh']}"
+    so_dot = len(res.get("hien_tai") or [])
+    so_moi = len(moi)
+    suffix = f" ({so_moi} mới)" if so_moi else ""
+    if "dkh" in errors or "nv" in errors:
+        suffix += " (1 nguồn lỗi)"
+    return f"ĐK Học: {so_dot} đợt{suffix}"
+
+
+def _gui_thong_bao_web_moi(bai_web_moi, ds_users):
+    if not bai_web_moi:
+        return
+    for cid in ds_users:
+        try:
+            with _chuyen_user(cid):
+                gpa_data = None
+                try:
+                    gpa_data = lay_du_lieu_gpa()
+                except Exception:
+                    pass
+                tc_data, tc_dkh_data = _lay_du_lieu_phu_caithien()
+                noi_dung = caithien_mod.tao_tom_tat_dot_moi(
+                    bai_web_moi=bai_web_moi,
+                    gpa_data=gpa_data,
+                    taichinh_data=tc_data,
+                    taichinh_dkh_data=tc_dkh_data,
+                )
+                thong_bao("📢 THÔNG BÁO ĐỢT HỌC LẠI / KỲ PHỤ MỚI!", noi_dung)
+        except Exception as e:
+            print(f"[{time.strftime('%H:%M:%S')}] Lỗi báo tin web user {cid}: {e}")
+
+
+def xu_ly_lenh(raw_text):
+    parts = str(raw_text or "").strip().split(maxsplit=1)
+    cmd = parts[0].lower().split("@")[0] if parts else ""
+    arg = parts[1].strip() if len(parts) > 1 else ""
     if cmd in ("/start", "/help"):
         msg = (
             "🤖 Bot HUNRE vẫn đang chạy ngon!\n\n"
@@ -956,6 +1053,9 @@ def xu_ly_lenh(cmd):
             "• /lichthi — Các môn sắp thi (có SBD)\n"
             "• /diem — Điểm các môn học kỳ hiện tại (KT1, KT2, Thi KTHP)\n"
             "• /gpa — Xem GPA kỳ & tích lũy\n"
+            "• /caithien [gpa] — Đề xuất môn học lại / cải thiện, giả lập GPA & học phí 1,5x\n"
+            "• /dongia [tiền | auto] — Xem/cài đơn giá 1 tín chỉ thường\n"
+            "• /dotdk — Kiểm tra ngay đợt đăng ký học / nguyện vọng (API cổng SV + Website HUNRE)\n"
             "• /hocphi — Xem công nợ học phí\n"
             "• /thanhtoan — Tạo mã QR thanh toán BIDV\n"
             "• /login <msv> <mk> — Đăng nhập tài khoản riêng\n"
@@ -975,6 +1075,100 @@ def xu_ly_lenh(cmd):
             gui_telegram(format_gpa(lay_du_lieu_gpa()))
         except Exception as e:
             gui_telegram(f"⚠️ Lỗi tra GPA: {e}")
+    elif cmd == "/caithien":
+        try:
+            gpa_muc_tieu = None
+            if arg:
+                try:
+                    gpa_muc_tieu = float(arg.split()[0].replace(",", "."))
+                except ValueError:
+                    gui_telegram("⚠️ GPA mục tiêu không hợp lệ. Ví dụ: /caithien 3.2")
+                    return
+                if not (0.0 < gpa_muc_tieu <= 4.0):
+                    gui_telegram("⚠️ GPA mục tiêu phải nằm trong khoảng 0 < GPA ≤ 4.0 (ví dụ: /caithien 3.2).")
+                    return
+            gpa_data = lay_du_lieu_gpa()
+            tc_data, tc_dkh_data = _lay_du_lieu_phu_caithien()
+            dot_state = None
+            try:
+                ct_id = _lay_ctdt_hoac_cap_nhat()
+                dot_state = caithien_mod.lay_trang_thai_dot_api(goi_api, USER_ID, ct_id)
+            except Exception:
+                dot_state = None
+            gui_telegram(
+                caithien_mod.tao_bao_cao_cai_thien(
+                    gpa_data=gpa_data,
+                    taichinh_data=tc_data,
+                    taichinh_dkh_data=tc_dkh_data,
+                    dot_state=dot_state,
+                    gpa_muc_tieu=gpa_muc_tieu,
+                )
+            )
+        except Exception as e:
+            gui_telegram(f"⚠️ Lỗi phân tích học cải thiện: {e}")
+    elif cmd == "/dongia":
+        try:
+            mode, val = caithien_mod.parse_don_gia(arg)
+            if mode == "error":
+                gui_telegram(
+                    f"⚠️ {val}\n"
+                    "Ví dụ: /dongia 450k | /dongia 450.000 | /dongia auto"
+                )
+                return
+            if mode == "value":
+                caithien_mod.luu_don_gia_thu_cong(val)
+                hp_3tc = caithien_mod.tinh_hoc_phi_du_tinh(3, val)
+                gui_telegram(
+                    f"✅ Đã lưu đơn giá 1 TC thường: {_fmt_tien(val)}\n"
+                    f"• Hệ số học lại / cải thiện (1,5x): {_fmt_tien(val * caithien_mod.HE_SO_HOC_LAI)}/TC\n"
+                    f"• Ví dụ môn 3 TC: {_fmt_tien(hp_3tc)}\n"
+                    "💡 Gõ /dongia auto để chuyển về tự suy từ API."
+                )
+                return
+            if mode == "auto":
+                caithien_mod.luu_don_gia_thu_cong(None)
+            tc_data, tc_dkh_data = _lay_du_lieu_phu_caithien()
+            tc_theo_ky = {}
+            try:
+                tc_theo_ky = caithien_mod.phan_tich_bang_diem(lay_du_lieu_gpa())["tc_theo_ky"]
+            except Exception:
+                pass
+            info = caithien_mod.uoc_luong_don_gia_tc(
+                taichinh_data=tc_data,
+                taichinh_dkh_data=tc_dkh_data,
+                tc_theo_ky=tc_theo_ky,
+            )
+            prefix = "✅ Đã chuyển về chế độ tự suy đơn giá.\n" if mode == "auto" else "💰 ĐƠN GIÁ TÍN CHỈ HIỆN TẠI\n"
+            if info["don_gia_tc"] > 0:
+                dg = info["don_gia_tc"]
+                gui_telegram(
+                    f"{prefix}"
+                    f"• Đơn giá 1 TC thường: {_fmt_tien(dg)} ({info['mo_ta']})\n"
+                    f"• Đơn giá học lại / cải thiện (1,5x): {_fmt_tien(dg * caithien_mod.HE_SO_HOC_LAI)}/TC\n"
+                    f"• Ví dụ môn 3 TC: {_fmt_tien(caithien_mod.tinh_hoc_phi_du_tinh(3, dg))}\n\n"
+                    "💡 Đổi tay: /dongia 450k | Tự suy: /dongia auto"
+                )
+            else:
+                gui_telegram(
+                    f"{prefix}"
+                    f"• {info['mo_ta']}\n\n"
+                    "💡 Cài thủ công: /dongia 450k hoặc /dongia 450.000"
+                )
+        except Exception as e:
+            gui_telegram(f"⚠️ Lỗi cấu hình đơn giá: {e}")
+    elif cmd == "/dotdk":
+        try:
+            ct_id = _lay_ctdt_hoac_cap_nhat()
+            dot_state = caithien_mod.lay_trang_thai_dot_api(goi_api, USER_ID, ct_id)
+            web_list = []
+            web_err = ""
+            try:
+                web_list = caithien_mod.lay_thong_bao_dang_ky_web(fetch_details=True)
+            except Exception as we:
+                web_err = str(we)
+            gui_telegram(caithien_mod.format_bao_cao_dot_dk(dot_state, web_list, web_err))
+        except Exception as e:
+            gui_telegram(f"⚠️ Lỗi kiểm tra đợt đăng ký: {e}")
     elif cmd == "/thanhtoan":
         try:
             img_bytes, msg = lay_qr_hoc_phi()
@@ -1228,7 +1422,11 @@ def _xu_ly_login(chat_id, username, password):
                 old_info = users.get(cid) if isinstance(users.get(cid), dict) else {}
                 old_uid = old_info.get("user_id") or (ADMIN_USER_ID if cid == ADMIN_CHAT_ID else "")
                 if old_uid and old_uid != uid:
-                    for fname in (FILE_DIEM, FILE_DIEM_CHU, FILE_LICHTHI, FILE_NHAC, FILE_HOCPHI, "tkb_cu.json", "nhac_hoc.json", "nhac_tkb.json"):
+                    for fname in (
+                        FILE_DIEM, FILE_DIEM_CHU, FILE_LICHTHI, FILE_NHAC, FILE_HOCPHI,
+                        "tkb_cu.json", "nhac_hoc.json", "nhac_tkb.json",
+                        caithien_mod.FILE_CFG, caithien_mod.FILE_DOT_API,
+                    ):
                         fpath = os.path.join(udir, fname)
                         if os.path.exists(fpath):
                             try:
@@ -1282,6 +1480,7 @@ def _xu_ly_logout(cid):
                     "acc.json", "cookie.txt", "jwt.txt", "userid.txt",
                     FILE_DIEM, FILE_DIEM_CHU, FILE_LICHTHI, FILE_NHAC, FILE_HOCPHI,
                     "tkb_cu.json", "nhac_hoc.json", "nhac_tkb.json", "auth_alert.txt",
+                    caithien_mod.FILE_CFG, caithien_mod.FILE_DOT_API,
                 ):
                     fpath = os.path.join(ROOT_DIR, fname)
                     if os.path.exists(fpath):
@@ -1780,7 +1979,7 @@ def _xu_ly_restart(cid, next_offset=None):
                 )
             except Exception:
                 pass
-        for fname in (os.path.basename(__file__), "auth_mod.py", "tkb_mod.py"):
+        for fname in (os.path.basename(__file__), "auth_mod.py", "tkb_mod.py", "caithien_mod.py"):
             fpath = os.path.join(ROOT_DIR, fname)
             if os.path.exists(fpath):
                 try:
@@ -1823,6 +2022,9 @@ def _dong_bo_menu_lenh():
         {"command": "lichthi", "description": "Các môn sắp thi (có SBD)"},
         {"command": "diem", "description": "Điểm học kỳ hiện tại (KT1, KT2, Thi, chữ)"},
         {"command": "gpa", "description": "Xem GPA kỳ & tích lũy"},
+        {"command": "caithien", "description": "Đề xuất môn học lại / cải thiện & học phí 1,5x"},
+        {"command": "dongia", "description": "Xem/cài đơn giá 1 tín chỉ thường"},
+        {"command": "dotdk", "description": "Kiểm tra đợt đăng ký học / nguyện vọng"},
         {"command": "hocphi", "description": "Xem công nợ học phí"},
         {"command": "thanhtoan", "description": "Tạo mã QR thanh toán BIDV"},
         {"command": "login", "description": "Đăng nhập tài khoản sinh viên"},
@@ -1991,6 +2193,8 @@ def _doan_lenh_tu_nhien(text, is_admin=False):
         (("tuan sau",), "/tkbsau"),
         (("tuan nay", "lich hoc", "tkb"), "/tkbtuan"),
         (("lich thi", "khi nao thi", "bao gio thi", "sap thi", "mon thi", "co thi khong", "phong thi", "sbd"), "/lichthi"),
+        (("dot dang ky", "ky dang ky", "mo lop hoc lai", "dang ky hoc lai", "nguyen vong"), "/dotdk"),
+        (("cai thien", "hoc lai", "mon nao nen hoc", "keo gpa", "nang gpa", "hoc phi hoc lai", "hoc lai bao nhieu"), "/caithien"),
         (("gpa", "diem trung binh", "diem tich luy", "tich luy", "diem tb"), "/gpa"),
         (("bang diem", "diem ra chua", "co diem chua", "xem diem", "diem ky", "ket qua hoc tap", "diem mon"), "/diem"),
         (("thanh toan", "ma qr", "chuyen khoan", "dong tien", "nop tien", "dong hoc phi", "nop hoc phi", "lay qr"), "/thanhtoan"),
@@ -2101,11 +2305,12 @@ if __name__ == "__main__":
                                     ("Lịch thi", kiem_tra_lichthi),
                                     ("TKB", lambda: tkb_mod.kiem_tra_tkb(goi_api, USER_ID, thong_bao)),
                                     ("Học phí", kiem_tra_hoc_phi),
+                                    ("ĐK Học", _kiem_tra_dot_dk_user),
                                 ]:
                                     try:
                                         res_str = str(fn())
                                         kq_log.append(res_str)
-                                        if res_str.lower().startswith("học phí lỗi:"):
+                                        if res_str.lower().startswith(("học phí lỗi:", "đk học lỗi:")):
                                             ds_loi.append(res_str)
                                     except Exception as e:
                                         err_str = f"{ten} lỗi: {e}"
@@ -2160,6 +2365,13 @@ if __name__ == "__main__":
                             _USER_STATUS[cid] = {"ok": False, "time": time.time(), "err": str(e)}
                         print(f"[{time.strftime('%H:%M:%S')}] Lỗi user {cid}: {e}")
                 if den_gio_api:
+                    try:
+                        moi_web = caithien_mod.kiem_tra_dot_web_moi(ROOT_DIR, _trong_gio_yen_tinh)
+                        if moi_web:
+                            print(f"[{time.strftime('%H:%M:%S')}] Web HUNRE | Phát hiện {len(moi_web)} bài đăng ký mới")
+                            _gui_thong_bao_web_moi(moi_web, ds_users)
+                    except Exception as e:
+                        print(f"[{time.strftime('%H:%M:%S')}] Lỗi kiểm tra web HUNRE: {e}")
                     lan_check_api = time.time()
                     _LAST_CHECK_TIME = lan_check_api
                     _LAST_CHECK_OK = ok_cnt
