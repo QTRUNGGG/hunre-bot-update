@@ -36,55 +36,62 @@ def _ghi_file_an_toan(path, content, mode=0o600):
             pass
 
 
+_CO_FORM_LOGIN_RE = re.compile(r'name=["\']username["\']|type=["\']password["\']|cms_authenticate_do_login', re.I)
+
+
 def dang_nhap_lai():
     acc_path = os.path.join(BASE_DIR, "acc.json")
     with open(acc_path, "r", encoding="utf-8") as f:
         acc = json.load(f)
 
-    s = requests.Session()
-    s.headers.update({"User-Agent": UA})
+    with requests.Session() as s:
+        s.headers.update({"User-Agent": UA})
 
-    # 1. Lay __VIEWSTATE va cookie khoi tao
-    r1 = s.get(LOGIN_URL, timeout=20)
-    r1.raise_for_status()
+        # 1. Lay __VIEWSTATE va cookie khoi tao
+        r1 = s.get(LOGIN_URL, timeout=20)
+        r1.raise_for_status()
+        if not _CO_FORM_LOGIN_RE.search(r1.text):
+            raise RuntimeError("Cong HUNRE dang bao tri hoac loi trang dang nhap")
 
-    payload = {
-        "__VIEWSTATE": _lay_input(r1.text, "__VIEWSTATE"),
-        "__VIEWSTATEGENERATOR": _lay_input(r1.text, "__VIEWSTATEGENERATOR"),
-        "__EVENTVALIDATION": _lay_input(r1.text, "__EVENTVALIDATION"),
-        "username": acc["username"],
-        "password": acc["password"],
-        "cms_authenticate_do_login": "ĐĂNG NHẬP",
-    }
+        payload = {
+            "__VIEWSTATE": _lay_input(r1.text, "__VIEWSTATE"),
+            "__VIEWSTATEGENERATOR": _lay_input(r1.text, "__VIEWSTATEGENERATOR"),
+            "__EVENTVALIDATION": _lay_input(r1.text, "__EVENTVALIDATION"),
+            "username": acc["username"],
+            "password": acc["password"],
+            "cms_authenticate_do_login": "ĐĂNG NHẬP",
+        }
 
-    # 2. Gui form dang nhap -> tu dong redirect sang Index.aspx
-    r2 = s.post(
-        LOGIN_URL,
-        data=payload,
-        headers={"Origin": "https://student.hunre.edu.vn", "Referer": LOGIN_URL},
-        timeout=20,
-        allow_redirects=True,
-    )
-    r2.raise_for_status()
+        # 2. Gui form dang nhap -> tu dong redirect sang Index.aspx
+        r2 = s.post(
+            LOGIN_URL,
+            data=payload,
+            headers={"Origin": "https://student.hunre.edu.vn", "Referer": LOGIN_URL},
+            timeout=20,
+            allow_redirects=True,
+        )
+        r2.raise_for_status()
 
-    page = r2.text
-    if "AXYZCLRVN" not in page:
-        r_idx = s.get(INDEX_URL, timeout=20)
-        r_idx.raise_for_status()
-        page = r_idx.text
+        page = r2.text
+        if "AXYZCLRVN" not in page:
+            r_idx = s.get(INDEX_URL, timeout=20)
+            r_idx.raise_for_status()
+            page = r_idx.text
 
-    m = re.search(r'AXYZCLRVN\s*=\s*\(\)\s*=>\s*["\']([^"\']+)["\']', page)
-    if not m:
-        raise RuntimeError("Dang nhap that bai (kiem tra lai MSV/mat khau trong acc.json)")
+        m = re.search(r'AXYZCLRVN\s*=\s*\(\)\s*=>\s*["\']([^"\']+)["\']', page)
+        if not m:
+            if _CO_FORM_LOGIN_RE.search(page):
+                raise RuntimeError("Dang nhap that bai (kiem tra lai MSV/mat khau trong acc.json)")
+            raise RuntimeError("Cong HUNRE dang bao tri hoac phan hoi bat thuong (khong thay AXYZCLRVN)")
 
-    # 3. Giai ma AXYZCLRVN lay tokenJWT + gom cookie
-    info = json.loads(ad_decode(m.group(1), "AzzS"))
-    jwt_token = info.get("tokenJWT", "")
-    ck_dict = {c.name: c.value for c in s.cookies}
-    cookie_str = "; ".join(f"{k}={v}" for k, v in ck_dict.items())
+        # 3. Giai ma AXYZCLRVN lay tokenJWT + gom cookie
+        info = json.loads(ad_decode(m.group(1), "AzzS"))
+        jwt_token = info.get("tokenJWT", "")
+        ck_dict = {c.name: c.value for c in s.cookies}
+        cookie_str = "; ".join(f"{k}={v}" for k, v in ck_dict.items())
 
-    if not jwt_token or ".Auth" not in ck_dict:
-        raise RuntimeError("Thieu .Auth hoac tokenJWT sau khi dang nhap")
+        if not jwt_token or ".Auth" not in ck_dict:
+            raise RuntimeError("Thieu .Auth hoac tokenJWT sau khi dang nhap")
 
     _ghi_file_an_toan(os.path.join(BASE_DIR, "cookie.txt"), cookie_str, 0o600)
     _ghi_file_an_toan(os.path.join(BASE_DIR, "jwt.txt"), jwt_token, 0o600)

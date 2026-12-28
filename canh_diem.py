@@ -401,6 +401,7 @@ def _xa_hang_doi():
 
 def gui_telegram(noi_dung, queue_on_fail=False):
     kb = _lay_keyboard(TELE_CHAT_ID)
+    ok_all = True
     for chunk in _chia_tin_nhan(noi_dung):
         try:
             r = requests.post(
@@ -409,35 +410,45 @@ def gui_telegram(noi_dung, queue_on_fail=False):
                 timeout=15,
             )
             if not r.ok:
+                ok_all = False
                 print("Lỗi Telegram:", r.text)
                 if queue_on_fail and (r.status_code >= 500 or r.status_code == 429):
                     _them_hang_doi(TELE_CHAT_ID, chunk)
         except Exception as e:
+            ok_all = False
             print("Lỗi kết nối Telegram:", e)
             if queue_on_fail:
                 _them_hang_doi(TELE_CHAT_ID, chunk)
+    return ok_all
 
 
-def thong_bao(tieu_de, noi_dung):
+def thong_bao(tieu_de, noi_dung, queue_on_fail=True):
     full_msg = f"🔔 {tieu_de}\n\n{noi_dung}"
     print(f"\n>>> [{time.strftime('%H:%M:%S')}] {full_msg}\n")
-    gui_telegram(full_msg, queue_on_fail=True)
+    ok_tele = gui_telegram(full_msg, queue_on_fail=queue_on_fail)
     if str(TELE_CHAT_ID) == str(globals().get("ADMIN_CHAT_ID", TELE_CHAT_ID)):
-        try:
-            subprocess.run(["termux-notification", "-t", tieu_de, "-c", noi_dung], check=False)
-            subprocess.run(["termux-vibrate", "-d", "600"], check=False)
-        except FileNotFoundError:
-            pass
+        for cmd_termux in (
+            ["termux-notification", "-t", tieu_de, "-c", noi_dung],
+            ["termux-vibrate", "-d", "600"],
+        ):
+            try:
+                subprocess.run(cmd_termux, timeout=5, check=False)
+            except Exception:
+                pass
+    return ok_tele
+
+
+class ApiNghiepVuError(RuntimeError):
+    pass
 
 
 def goi_api(action, payload, base_url=None, retry=True):
     if not (os.path.exists("cookie.txt") and os.path.exists("jwt.txt")):
         auth_mod.dang_nhap_lai()
     try:
-        kq = _goi_api_goc(action, payload, base_url=base_url)
-        if kq is not None:
-            return kq
-        raise RuntimeError("API tra ve None")
+        return _goi_api_goc(action, payload, base_url=base_url)
+    except ApiNghiepVuError:
+        raise
     except Exception as e:
         if not retry:
             raise
@@ -467,7 +478,10 @@ def _goi_api_goc(action, payload, base_url=None):
     res.raise_for_status()
     data = res.json()
     if not data.get("Success"):
-        raise RuntimeError(f"API báo lỗi ({action}): {data.get('Message')}")
+        msg = str(data.get("Message") or "")
+        if "ORA-" in msg.upper():
+            raise ApiNghiepVuError(f"API báo lỗi ({action}): {msg}")
+        raise RuntimeError(f"API báo lỗi ({action}): {msg}")
     raw_data = data.get("Data")
     if isinstance(raw_data, dict) and raw_data.get("B"):
         return json.loads(ad(raw_data["B"], KEY_AD))
@@ -649,7 +663,7 @@ def dinh_dang_thi(x):
     )
 
 
-def kiem_tra_lichthi():
+def kiem_tra_lichthi(cho_phep_yen_tinh=False):
     act = "SV_ThongTin_MH/DSA4BRINKCIpFSkoHgokCS4gIikVKSgP"
     payload = {
         "action": act,
@@ -682,7 +696,11 @@ def kiem_tra_lichthi():
             ):
                 thay_doi.append("[ĐỔI LỊCH/PHÒNG]\n" + dinh_dang_thi(item))
     if thay_doi:
+        if not cho_phep_yen_tinh and _trong_gio_yen_tinh():
+            return f"Lịch thi: {len(map_moi)} (chờ hết giờ yên tĩnh)"
         thong_bao("Cập nhật Lịch thi HUNRE!", "\n\n".join(thay_doi))
+        _ghi_json_an_toan(FILE_LICHTHI, map_moi)
+    elif map_moi != map_cu:
         _ghi_json_an_toan(FILE_LICHTHI, map_moi)
     return f"Lịch thi: {len(map_moi)}"
 
@@ -1006,14 +1024,14 @@ def _lay_du_lieu_phu_caithien(ct_id="", dot_list=None):
     tc_dkh_data = None
     try:
         tc_data = lay_thong_tin_hoc_phi()
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"[DonGia Auto] Lỗi lay_thong_tin_hoc_phi: {e}", flush=True)
     kh_id = next((kh["id"] for kh in (dot_list or []) if isinstance(kh, dict) and kh.get("loai") == "dkh" and kh.get("id")), "")
     if ct_id and kh_id:
         try:
             tc_dkh_data = caithien_mod.lay_tinh_trang_taichinh_dkh(goi_api, USER_ID, ct_id, kh_id)
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"[DonGia Auto] Lỗi lay_tinh_trang_taichinh_dkh: {e}", flush=True)
     return tc_data, tc_dkh_data
 
 
@@ -1037,13 +1055,16 @@ def _kiem_tra_dot_dk_user():
     if not caithien_mod.doc_bat_canh_dk():
         return "ĐK Học: tắt"
     ct_id = _lay_ctdt_hoac_cap_nhat()
-    res = caithien_mod.kiem_tra_dot_api_user(goi_api, USER_ID, ct_id, _trong_gio_yen_tinh)
+    res = caithien_mod.kiem_tra_dot_api_user(
+        goi_api, USER_ID, ct_id, _trong_gio_yen_tinh, persist_on_new=False
+    )
     res_ct = str(res.get("ct_id") or "").strip()
     if res_ct and (not CHUONGTRINH_ID or CHUONGTRINH_ID == "__CHUONGTRINH_ID__"):
         _luu_ctdt_cache(res_ct)
     ct_dung = res_ct or ct_id
     moi = res.get("moi") or []
     errors = res.get("errors") or {}
+    chua_gui_duoc = False
     if moi:
         gpa_data = None
         try:
@@ -1069,12 +1090,19 @@ def _kiem_tra_dot_dk_user():
             cfg=cfg,
             tracuu_info=tracuu_info,
         )
-        thong_bao("🎉 MỞ ĐỢT ĐĂNG KÝ HỌC LẠI / CẢI THIỆN!", noi_dung)
+        da_gui = thong_bao("🎉 MỞ ĐỢT ĐĂNG KÝ HỌC LẠI / CẢI THIỆN!", noi_dung, queue_on_fail=False)
+        if da_gui is True:
+            if res.get("pending_map") is not None:
+                caithien_mod.luu_moc_dot_api(res["pending_map"])
+        else:
+            chua_gui_duoc = True
     if "ctdt" in errors and not res.get("hien_tai"):
         return f"ĐK Học lỗi: {errors['ctdt']}"
     if "dkh" in errors and "nv" in errors:
         return f"ĐK Học lỗi: {errors['dkh']}"
     so_dot = len(res.get("hien_tai") or [])
+    if chua_gui_duoc:
+        return f"ĐK Học: {so_dot} đợt (chờ gửi lại TB)"
     so_moi = len(moi)
     suffix = f" ({so_moi} mới)" if so_moi else ""
     if "dkh" in errors or "nv" in errors:
@@ -1192,19 +1220,21 @@ def xu_ly_lenh(raw_text):
                 try:
                     gpa_data = lay_du_lieu_gpa()
                     tc_theo_ky = caithien_mod.phan_tich_bang_diem(gpa_data)["tc_theo_ky"]
-                except Exception:
-                    pass
+                except Exception as e:
+                    print(f"[DonGia Auto] Lỗi lay_du_lieu_gpa: {e}", flush=True)
                 ct_id = ""
                 try:
                     ct_id = _lay_ctdt_hoac_cap_nhat()
-                except Exception:
+                except Exception as e:
+                    print(f"[DonGia Auto] Lỗi _lay_ctdt_hoac_cap_nhat: {e}", flush=True)
                     ct_id = ""
                 tracuu_info = None
                 try:
                     tracuu_info = caithien_mod.suy_don_gia_tu_tracuu(
                         goi_api, USER_ID, ct_id, gpa_data=gpa_data, force_refresh=True
                     )
-                except Exception:
+                except Exception as e:
+                    print(f"[DonGia Auto] Lỗi suy_don_gia_tu_tracuu: {e}", flush=True)
                     tracuu_info = None
                 if tracuu_info:
                     info = tracuu_info
@@ -1357,7 +1387,7 @@ def xu_ly_lenh(raw_text):
         tkb_mod.gui_tkb_tuan(goi_api, USER_ID, gui_telegram, 1)
     elif cmd == "/lichthi":
         try:
-            kiem_tra_lichthi()
+            kiem_tra_lichthi(cho_phep_yen_tinh=True)
         except Exception as e:
             if not os.path.exists(FILE_LICHTHI):
                 gui_telegram(f"⚠️ Lỗi kéo lịch thi: {e}")
@@ -1428,8 +1458,21 @@ ADMIN_USER_ID = USER_ID
 ADMIN_CHUONGTRINH_ID = CHUONGTRINH_ID
 USERS_FILE = os.path.join(ROOT_DIR, "users.json")
 _USER_LOCK = threading.RLock()
+_KNOWN_USERS_LOCK = threading.Lock()
+_KNOWN_USER_CIDS = set()
 _BUSY_LOCK = threading.Lock()
 _BUSY_USERS = set()
+
+
+def _cap_nhat_known_users(cids):
+    global _KNOWN_USER_CIDS
+    with _KNOWN_USERS_LOCK:
+        _KNOWN_USER_CIDS = {str(x) for x in cids}
+
+
+def _user_da_dang_nhap_nhanh(cid):
+    with _KNOWN_USERS_LOCK:
+        return str(cid) in _KNOWN_USER_CIDS
 
 
 def _doc_users():
@@ -1448,9 +1491,13 @@ def _tat_ca_users():
         ds = {}
         if os.path.exists(os.path.join(ROOT_DIR, "acc.json")):
             adm_info = users.get(ADMIN_CHAT_ID) if isinstance(users.get(ADMIN_CHAT_ID), dict) else {}
+            adm_uid = adm_info.get("user_id") or ADMIN_USER_ID
+            adm_ct = adm_info.get("chuongtrinh_id") or (ADMIN_CHUONGTRINH_ID if adm_uid == ADMIN_USER_ID else "")
+            if adm_ct == "__CHUONGTRINH_ID__":
+                adm_ct = ""
             ds[ADMIN_CHAT_ID] = {
-                "user_id": adm_info.get("user_id") or ADMIN_USER_ID,
-                "chuongtrinh_id": adm_info.get("chuongtrinh_id") if adm_info else ADMIN_CHUONGTRINH_ID,
+                "user_id": adm_uid,
+                "chuongtrinh_id": adm_ct,
                 "dir": ROOT_DIR,
             }
         for cid, info in users.items():
@@ -1464,6 +1511,7 @@ def _tat_ca_users():
                     "chuongtrinh_id": info.get("chuongtrinh_id") or "",
                     "dir": udir,
                 }
+        _cap_nhat_known_users(ds.keys())
         return ds
 
 
@@ -1601,6 +1649,8 @@ def _xu_ly_login(chat_id, username, password):
                     ct_cu = ADMIN_CHUONGTRINH_ID
                 users[cid] = {"user_id": uid, "chuongtrinh_id": ct_moi or ct_cu}
                 _luu_users(users)
+                with _KNOWN_USERS_LOCK:
+                    _KNOWN_USER_CIDS.add(cid)
                 _xoa_co_bao_mat_khau(udir)
                 _USER_STATUS[cid] = {"ok": True, "time": time.time(), "err": ""}
                 _gui_tele_rieng(
@@ -1636,6 +1686,8 @@ def _xu_ly_logout(cid):
             users = _doc_users()
             users.pop(cid, None)
             _luu_users(users)
+            with _KNOWN_USERS_LOCK:
+                _KNOWN_USER_CIDS.discard(str(cid))
             _USER_STATUS.pop(cid, None)
             if cid == ADMIN_CHAT_ID:
                 for fname in (
@@ -2307,7 +2359,7 @@ def lang_nghe_telegram():
                     _bat_dau_tac_vu_user(cid, _xu_ly_logout, (cid,))
                     continue
 
-                if cid not in _tat_ca_users():
+                if not _user_da_dang_nhap_nhanh(cid):
                     _gui_tele_rieng(
                         cid,
                         "👋 Chào bạn! Để dùng bot HUNRE, hãy đăng nhập tài khoản sinh viên của bạn:\n"
@@ -2356,7 +2408,9 @@ def _doan_lenh_tu_nhien(text, is_admin=False):
         (("tuan sau",), "/tkbsau"),
         (("tuan nay", "lich hoc", "tkb"), "/tkbtuan"),
         (("lich thi", "khi nao thi", "bao gio thi", "sap thi", "mon thi", "co thi khong", "phong thi", "sbd"), "/lichthi"),
-        (("bat canh", "tat canh", "canh dk", "canh dang ky", "thong bao dang ky"), "/canhdk"),
+        (("bat canh", "mo canh", "bat thong bao dang ky"), "/canhdk on"),
+        (("tat canh", "ngung canh", "tat thong bao dang ky"), "/canhdk off"),
+        (("canh dk", "canh dang ky", "thong bao dang ky"), "/canhdk"),
         (("don gia", "gia tin chi", "1 tin chi bao nhieu"), "/dongia"),
         (("dot dang ky", "ky dang ky", "mo lop hoc lai", "dang ky hoc lai", "nguyen vong"), "/dotdk"),
         (("cai thien", "hoc lai", "mon nao nen hoc", "keo gpa", "nang gpa", "hoc phi hoc lai", "hoc lai bao nhieu"), "/caithien"),
@@ -2431,9 +2485,32 @@ def _nha_khoa_tien_trinh():
         _BOT_LOCK_FH = None
 
 
+def _cat_gon_file_log(log_path, max_bytes=1024 * 1024, keep_bytes=100 * 1024):
+    # Lưu ý: khi redirect ngoài shell bắt buộc dùng >> (O_APPEND), không dùng >, để tránh lỗ hổng byte \x00.
+    if not log_path or not os.path.exists(log_path):
+        return
+    try:
+        size = os.path.getsize(log_path)
+        if size <= max_bytes:
+            return
+        with open(log_path, "r+b") as f:
+            f.seek(max(0, size - keep_bytes))
+            tail = f.read()
+            nl = tail.find(b"\n")
+            if nl != -1 and nl + 1 < len(tail):
+                tail = tail[nl + 1:]
+            f.seek(0)
+            f.write(tail)
+            f.truncate()
+            f.flush()
+    except Exception:
+        pass
+
+
 if __name__ == "__main__":
     if not _giu_khoa_tien_trinh():
         sys.exit(0)
+    _tat_ca_users()
     print("Bắt đầu canh Điểm + Lịch thi + TKB (Đa người dùng) + Nghe lệnh Telegram...")
     threading.Thread(target=_bao_da_restart_neu_co, daemon=True).start()
     threading.Thread(target=_dong_bo_menu_lenh, daemon=True).start()
@@ -2553,8 +2630,5 @@ if __name__ == "__main__":
             _canh_bao_pin_yeu()
         except Exception as e:
             print(f"[{time.strftime('%H:%M:%S')}] Lỗi vòng lặp chính: {e}")
-        log_path = os.path.join(ROOT_DIR, "log_diem.txt")
-        if os.path.exists(log_path) and os.path.getsize(log_path) > 1024 * 1024:
-            with open(log_path, "w"):
-                pass
+        _cat_gon_file_log(os.path.join(ROOT_DIR, "log_diem.txt"))
         time.sleep(60)

@@ -36,6 +36,8 @@ TRACUU_CACHE_TTL_SEC = 7 * 86400
 
 FILE_CFG = "caithien_cfg.json"
 FILE_DOT_API = "dot_dkh_api_cu.json"
+RAW_SAMPLE_LOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "caithien_raw_samples.log")
+MAX_RAW_LOG_BYTES = 256 * 1024
 
 KEY_TEN_MON = "P.DAOTAO_HOCPHAN_TEN||CASEWHENCT.DAOTAO_HOCPHAN_IDISNULLTHEN'(NGOAICHUONGTRINH)'ELSE''END"
 
@@ -150,16 +152,50 @@ def _ghi_json_an_toan(path, data, mode=0o600):
             pass
 
 
+_META_TABLE_KEYWORDS = ("thongtinchung", "tonghop", "thongke", "paging", "meta", "header", "count")
+_MAIN_ROW_KEYS = (
+    "ID",
+    "DAOTAO_HOCPHAN_ID",
+    "DAOTAO_HOCPHAN_MA",
+    "MAHOCPHAN",
+    "TENKEHOACH",
+    "DANGKY_KEHOACHDANGKY_ID",
+    "DAOTAO_TOCHUCCHUONGTRINH_ID",
+    "PHIPHAIDONG",
+    "TEMP_PHIPHAIDONG",
+    "THOIGIAN",
+)
+_STD_TABLE_NAMES = ("rsDanhSach", "rsChiTiet", "rsKetQua", "rs", "Table")
+
+
 def _trich_ds_rows(res):
     if isinstance(res, list):
         return [x for x in res if isinstance(x, dict)]
     if isinstance(res, dict):
-        for v in res.values():
+        candidates = []
+        for k, v in res.items():
             if isinstance(v, list):
                 rows = [x for x in v if isinstance(x, dict)]
                 if rows:
-                    return rows
-        return []
+                    candidates.append((str(k), rows))
+        if not candidates:
+            return []
+        non_meta = [
+            (k, rows) for k, rows in candidates
+            if not any(kw in k.lower() for kw in _META_TABLE_KEYWORDS)
+        ]
+        pool = non_meta or candidates
+        best_rows = pool[0][1]
+        best_score = (-1, -1)
+        for k, rows in pool:
+            first = rows[0]
+            has_main = 1 if any(rk in first for rk in _MAIN_ROW_KEYS) else 0
+            is_std = 1 if k in _STD_TABLE_NAMES else 0
+            score = (has_main, is_std)
+            if score > best_score:
+                best_score = score
+                best_rows = rows
+        return best_rows
     return []
 
 
@@ -215,9 +251,35 @@ def _log_raw_sample_once(tag, rows):
         return
     _LOGGED_RAW_SAMPLES.add(tag)
     try:
-        print(f"[CaiThien RAW:{tag}] {json.dumps(rows[0], ensure_ascii=False)[:1000]}", flush=True)
+        sample = json.dumps(rows[0], ensure_ascii=False)[:1000]
+        print(f"[CaiThien RAW:{tag}] {sample}", flush=True)
     except Exception as e:
         print(f"[CaiThien RAW:{tag}] (lỗi serialize: {e})", flush=True)
+        return
+    try:
+        if os.path.exists(RAW_SAMPLE_LOG) and os.path.getsize(RAW_SAMPLE_LOG) > MAX_RAW_LOG_BYTES:
+            keep = MAX_RAW_LOG_BYTES // 2
+            with open(RAW_SAMPLE_LOG, "r+b") as f:
+                f.seek(0, os.SEEK_END)
+                size = f.tell()
+                f.seek(max(0, size - keep))
+                tail = f.read()
+                nl = tail.find(b"\n")
+                if nl != -1 and nl + 1 < len(tail):
+                    tail = tail[nl + 1:]
+                f.seek(0)
+                f.write(tail)
+                f.truncate()
+                f.flush()
+        ts = time.strftime("%Y-%m-%d %H:%M:%S")
+        with open(RAW_SAMPLE_LOG, "a", encoding="utf-8") as f:
+            f.write(f"[{ts}] [CaiThien RAW:{tag}] {sample}\n")
+        try:
+            os.chmod(RAW_SAMPLE_LOG, 0o600)
+        except OSError:
+            pass
+    except Exception:
+        pass
 
 
 def lay_ctdt_dkh(api, uid):
@@ -554,9 +616,24 @@ def lay_trang_thai_dot_api(api, uid, ct_id, match_hp_keys=None):
             if kh["id"]:
                 try:
                     raw_hps = lay_ds_hocphan_dang_to_chuc(api, uid, ct_id, kh["id"])
+                    hp_by_key = {}
                     for rh in raw_hps:
                         hp = _chuan_hoa_hoc_phan_mo(rh, "dkh")
-                        kh["hoc_phan"].append(hp)
+                        hp_key = (hp["ma"] or hp["hp_id"]).upper()
+                        if hp_key:
+                            prev = hp_by_key.get(hp_key)
+                            if prev is None:
+                                hp_by_key[hp_key] = hp
+                                kh["hoc_phan"].append(hp)
+                            else:
+                                if not prev.get("tc") and hp.get("tc"):
+                                    prev["tc"] = hp["tc"]
+                                if not prev.get("hp_id") and hp.get("hp_id"):
+                                    prev["hp_id"] = hp["hp_id"]
+                                if hp.get("la_hoc_lai_cai_thien"):
+                                    prev["la_hoc_lai_cai_thien"] = True
+                        else:
+                            kh["hoc_phan"].append(hp)
                         if hp["ma"]:
                             old = open_map.get(hp["ma"])
                             if not old or (hp["la_hoc_lai_cai_thien"] and not old.get("la_hoc_lai_cai_thien")):
@@ -606,12 +683,27 @@ def lay_trang_thai_dot_api(api, uid, ct_id, match_hp_keys=None):
 
                 fee_calls = 0
                 fee_seen = set()
+                hp_by_key = {}
                 for kid, kten in kieu_targets:
                     try:
                         raw_hps = lay_ds_hocphan_chua_dang_ky(api, uid, ct_id, kh["id"], kid)
                         for rh in raw_hps:
                             hp = _chuan_hoa_hoc_phan_mo(rh, "nv", default_kieu=kten, default_kieu_id=kid)
-                            kh["hoc_phan"].append(hp)
+                            hp_key = (hp["ma"] or hp["hp_id"]).upper()
+                            if hp_key:
+                                prev = hp_by_key.get(hp_key)
+                                if prev is None:
+                                    hp_by_key[hp_key] = hp
+                                    kh["hoc_phan"].append(hp)
+                                else:
+                                    if not prev.get("tc") and hp.get("tc"):
+                                        prev["tc"] = hp["tc"]
+                                    if not prev.get("hp_id") and hp.get("hp_id"):
+                                        prev["hp_id"] = hp["hp_id"]
+                                    if hp.get("la_hoc_lai_cai_thien"):
+                                        prev["la_hoc_lai_cai_thien"] = True
+                            else:
+                                kh["hoc_phan"].append(hp)
                             if hp["ma"]:
                                 old = open_map.get(hp["ma"])
                                 if not old or (hp["la_hoc_lai_cai_thien"] and not old.get("la_hoc_lai_cai_thien")):
@@ -622,13 +714,14 @@ def lay_trang_thai_dot_api(api, uid, ct_id, match_hp_keys=None):
                                 and kid
                                 and hp["hp_id"]
                                 and fee_calls < 12
-                                and (hp["hp_id"], kid) not in fee_seen
+                                and hp_key
+                                and hp_key not in fee_seen
                                 and (
                                     (hp["ma"] and hp["ma"].upper() in match_set)
                                     or hp["hp_id"].upper() in match_set
                                 )
                             ):
-                                fee_seen.add((hp["hp_id"], kid))
+                                fee_seen.add(hp_key)
                                 fee_calls += 1
                                 try:
                                     fee_info = lay_phi_du_kien_hoc_phan(
@@ -684,7 +777,11 @@ def _luu_dot_api_summary(dot_list, keep_prefixes=None, old_map=None):
     return data
 
 
-def kiem_tra_dot_api_user(api, uid, ct_id, trong_gio_yen_tinh_fn=None):
+def luu_moc_dot_api(map_moi):
+    _ghi_json_an_toan(FILE_DOT_API, map_moi)
+
+
+def kiem_tra_dot_api_user(api, uid, ct_id, trong_gio_yen_tinh_fn=None, persist_on_new=True):
     """So sánh đợt mở API hiện tại với dot_dkh_api_cu.json trong cwd của user."""
     state = lay_trang_thai_dot_api(api, uid, ct_id)
     errors = state["errors"]
@@ -703,7 +800,7 @@ def kiem_tra_dot_api_user(api, uid, ct_id, trong_gio_yen_tinh_fn=None):
     yen_tinh = bool(trong_gio_yen_tinh_fn and trong_gio_yen_tinh_fn())
 
     if lan_dau and not dot_list and not ("dkh" in errors and "nv" in errors) and "ctdt" not in errors:
-        _ghi_json_an_toan(FILE_DOT_API, {})
+        luu_moc_dot_api({})
         return {"moi": [], "hien_tai": [], "open_map": {}, "phi_hp_map": {}, "errors": errors, "ct_id": state["ct_id"]}
 
     if moi and yen_tinh:
@@ -717,12 +814,17 @@ def kiem_tra_dot_api_user(api, uid, ct_id, trong_gio_yen_tinh_fn=None):
             "tri_hoan": True,
         }
 
+    pending_map = None
     if not ("dkh" in errors and "nv" in errors) and "ctdt" not in errors:
         map_moi = _luu_dot_api_summary(dot_list, keep_prefixes=keep_prefixes, old_map=map_cu)
-        if map_moi != map_cu or lan_dau:
-            _ghi_json_an_toan(FILE_DOT_API, map_moi)
+        if moi:
+            pending_map = map_moi
+            if persist_on_new:
+                luu_moc_dot_api(map_moi)
+        elif map_moi != map_cu or lan_dau:
+            luu_moc_dot_api(map_moi)
 
-    return {
+    out = {
         "moi": moi,
         "hien_tai": dot_list,
         "open_map": state["open_map"],
@@ -730,6 +832,9 @@ def kiem_tra_dot_api_user(api, uid, ct_id, trong_gio_yen_tinh_fn=None):
         "errors": errors,
         "ct_id": state["ct_id"],
     }
+    if pending_map is not None:
+        out["pending_map"] = pending_map
+    return out
 
 
 # ============================================================
@@ -1237,7 +1342,8 @@ def suy_don_gia_tu_tracuu(api, uid, ct_id, gpa_data=None, force_refresh=False, c
     tc_by_ma, tc_by_id = _build_tc_maps_from_gpa(gpa_data)
     try:
         tg_rows = lay_thoi_gian_dang_ky_ca_nhan(api, uid)
-    except Exception:
+    except Exception as e:
+        print(f"[CaiThien #tracuu] Lỗi lay_thoi_gian_dang_ky_ca_nhan: {e}", flush=True)
         return None
 
     tg_items = []
@@ -1254,11 +1360,16 @@ def suy_don_gia_tu_tracuu(api, uid, ct_id, gpa_data=None, force_refresh=False, c
     tg_items.sort(reverse=True)
 
     had_error = False
-    for _nam_i, _ky_i, tg_label, tg_id in tg_items[:3]:
+    so_hocdi = 0
+    so_thieu_tc = 0
+    so_ngoai_nguong = 0
+    ky_duyet = tg_items[:3]
+    for _nam_i, _ky_i, tg_label, tg_id in ky_duyet:
         try:
             kh_rows = lay_ds_kehoach_dang_ky_ca_nhan(api, uid, tg_id)
-        except Exception:
+        except Exception as e:
             had_error = True
+            print(f"[CaiThien #tracuu] Lỗi lay_ds_kehoach_dang_ky_ca_nhan ({tg_id}): {e}", flush=True)
             continue
 
         unit_prices = []
@@ -1271,8 +1382,9 @@ def suy_don_gia_tu_tracuu(api, uid, ct_id, gpa_data=None, force_refresh=False, c
             kh_ct_id = _lay_str(kh_row, ("DAOTAO_CHUONGTRINH_ID", "CHUONGTRINH_ID")) or str(ct_id or "").strip()
             try:
                 lhp_rows = lay_ket_qua_dang_ky_lhp(api, uid, kh_ct_id, kh_id, tg_id)
-            except Exception:
+            except Exception as e:
                 had_error = True
+                print(f"[CaiThien #tracuu] Lỗi lay_ket_qua_dang_ky_lhp ({tg_id}/{kh_id}): {e}", flush=True)
                 continue
 
             for r in lhp_rows or []:
@@ -1298,17 +1410,21 @@ def suy_don_gia_tu_tracuu(api, uid, ct_id, gpa_data=None, force_refresh=False, c
                 if phi_co_so <= 0:
                     continue
 
+                so_hocdi += 1
                 tc = _lay_so(r, ("HOCTRINH", "SOTINCHI", "DAOTAO_HOCPHAN_HOCTRINH", "TONGSOTINCHI", "SO_TC", "TC"), 0.0)
                 if tc <= 0:
                     ma = _lay_str(r, ("DAOTAO_HOCPHAN_MA", "MAHOCPHAN", "MA_HOCPHAN", "HOCPHAN_MA")).upper()
                     hp_id = _lay_str(r, ("DAOTAO_HOCPHAN_ID", "HOCPHAN_ID")).upper()
                     tc = tc_by_ma.get(ma, 0.0) or tc_by_id.get(hp_id, 0.0)
                 if tc <= 0:
+                    so_thieu_tc += 1
                     continue
 
                 unit = int(round((phi_co_so / tc) / 1000.0)) * 1000
                 if TRACUU_MIN_DON_GIA <= unit <= TRACUU_MAX_DON_GIA:
                     unit_prices.append(unit)
+                else:
+                    so_ngoai_nguong += 1
 
         if unit_prices:
             counts = Counter(unit_prices)
@@ -1324,6 +1440,10 @@ def suy_don_gia_tu_tracuu(api, uid, ct_id, gpa_data=None, force_refresh=False, c
                 "mo_ta": mo_ta,
             }
 
+    print(
+        f"[CaiThien #tracuu] Không suy được giá (kỳ={len(ky_duyet)}, HOCDI_có_phí={so_hocdi}, thiếu_TC={so_thieu_tc}, ngoài_ngưỡng={so_ngoai_nguong})",
+        flush=True,
+    )
     if force_refresh and not had_error:
         xoa_don_gia_auto_cache()
     return None
