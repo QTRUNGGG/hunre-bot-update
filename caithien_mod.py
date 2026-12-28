@@ -446,7 +446,7 @@ class _ArticleLinkParser(HTMLParser):
             for idx in range(len(self._containers) - 1, -1, -1):
                 if self._containers[idx]["tag"] == t:
                     popped = self._containers.pop(idx)
-                    txt = " ".join("".join(popped["text"]).split()).strip()
+                    txt = " ".join(" ".join(popped["text"]).split()).strip()
                     if txt and self._containers:
                         self._containers[-1]["text"].append(" " + txt)
                     break
@@ -463,7 +463,7 @@ class _ArticleLinkParser(HTMLParser):
         for it in self.items:
             c = it.pop("_container", None)
             if c is not None:
-                it["context"] = " ".join("".join(c["text"]).split()).strip()
+                it["context"] = " ".join(" ".join(c["text"]).split()).strip()
         return self.items
 
 
