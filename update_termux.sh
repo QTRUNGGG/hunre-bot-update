@@ -58,17 +58,19 @@ new_path = os.path.expanduser("~/tmp_upd/canh_diem.py")
 new_txt = open(new_path, encoding="utf-8").read()
 for k, v in vals.items():
     var = k.strip("_")
-    new_txt = re.sub(
+    new_txt, n = re.subn(
         rf'^({var}\s*=\s*["\']?){re.escape(k)}(["\']?)',
         lambda m, val=v: m.group(1) + val + m.group(2),
         new_txt,
         count=1,
         flags=re.M,
     )
-    
-for k in vals:
-    if k in new_txt:
-        raise SystemExit(f"Chua thay the duoc {k}!")
+    if n == 0 and k != "__CHUONGTRINH_ID__" and k in new_txt:
+        new_txt = new_txt.replace(k, v)
+        n = 1
+    if n == 0:
+        raise SystemExit(f"Chua thay the duoc {k}")
+        
 open(new_path, "w", encoding="utf-8").write(new_txt)
 open(os.path.expanduser("~/.restart_cid"), "w", encoding="utf-8").write(vals["__TELE_CHAT_ID__"])
 print("Nap cau hinh OK!")
