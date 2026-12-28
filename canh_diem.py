@@ -128,35 +128,28 @@ def ad(b64_text, key):
     return "".join(chr(ord(c) ^ ord(key[i % len(key)])) for i, c in enumerate(raw))
 
 
-MENU_KEYBOARD = {
-    "keyboard": [
+def _tao_keyboard(is_admin, bat_canh_dk):
+    nut_canh = "🔔 Canh ĐK: BẬT" if bat_canh_dk else "🔕 Canh ĐK: TẮT"
+    rows = [
         [{"text": "📅 TKB hôm nay"}, {"text": "🗓 TKB tuần này"}],
         [{"text": "📆 TKB tuần sau"}, {"text": "📝 Lịch thi"}],
         [{"text": "📊 Bảng điểm"}, {"text": "🎓 Xem GPA"}],
         [{"text": "💰 Học phí"}, {"text": "💳 Thanh toán QR"}],
-        [{"text": "🎯 Học cải thiện"}],
+        [{"text": "🎯 Học cải thiện"}, {"text": "📡 Đợt ĐK"}],
+        [{"text": "💵 Đơn giá TC"}, {"text": nut_canh}],
         [{"text": "🔐 Đăng nhập"}, {"text": "🚪 Đăng xuất"}],
-        [{"text": "🧹 Xóa tin nhắn"}],
-    ],
-    "resize_keyboard": True,
-    "is_persistent": False,
-    "one_time_keyboard": False,
-}
+        [{"text": "🧹 Xóa tin nhắn"}, {"text": "🖥 Máy chủ"}] if is_admin else [{"text": "🧹 Xóa tin nhắn"}],
+    ]
+    return {
+        "keyboard": rows,
+        "resize_keyboard": True,
+        "is_persistent": False,
+        "one_time_keyboard": False,
+    }
 
-ADMIN_MENU_KEYBOARD = {
-    "keyboard": [
-        [{"text": "📅 TKB hôm nay"}, {"text": "🗓 TKB tuần này"}],
-        [{"text": "📆 TKB tuần sau"}, {"text": "📝 Lịch thi"}],
-        [{"text": "📊 Bảng điểm"}, {"text": "🎓 Xem GPA"}],
-        [{"text": "💰 Học phí"}, {"text": "💳 Thanh toán QR"}],
-        [{"text": "🎯 Học cải thiện"}],
-        [{"text": "🔐 Đăng nhập"}, {"text": "🚪 Đăng xuất"}],
-        [{"text": "🧹 Xóa tin nhắn"}, {"text": "🖥 Máy chủ"}],
-    ],
-    "resize_keyboard": True,
-    "is_persistent": False,
-    "one_time_keyboard": False,
-}
+
+MENU_KEYBOARD = _tao_keyboard(False, False)
+ADMIN_MENU_KEYBOARD = _tao_keyboard(True, False)
 
 NUT_LENH = {
     "📅 TKB hôm nay": "/tkb",
@@ -168,6 +161,10 @@ NUT_LENH = {
     "💰 Học phí": "/hocphi",
     "💳 Thanh toán QR": "/thanhtoan",
     "🎯 Học cải thiện": "/caithien",
+    "📡 Đợt ĐK": "/dotdk",
+    "💵 Đơn giá TC": "/dongia",
+    "🔔 Canh ĐK: BẬT": "/canhdk",
+    "🔕 Canh ĐK: TẮT": "/canhdk",
     "🧹 Xóa tin nhắn": "/clear",
     "🔐 Đăng nhập": "/login",
     "🚪 Đăng xuất": "/logout",
@@ -178,7 +175,11 @@ NUT_LENH = {
 def _lay_keyboard(chat_id=None):
     cid = str(chat_id if chat_id is not None else TELE_CHAT_ID)
     admin_id = str(globals().get("ADMIN_CHAT_ID", TELE_CHAT_ID))
-    return ADMIN_MENU_KEYBOARD if cid == admin_id else MENU_KEYBOARD
+    is_admin = cid == admin_id
+    udir = ROOT_DIR if is_admin else os.path.join(ROOT_DIR, "users", cid)
+    cfg_path = os.path.join(udir, caithien_mod.FILE_CFG)
+    bat_canh_dk = caithien_mod.doc_bat_canh_dk(_doc_json_an_toan(cfg_path, {}))
+    return _tao_keyboard(is_admin=is_admin, bat_canh_dk=bat_canh_dk)
 
 
 def gui_anh_telegram(img_bytes, caption="", chat_id=None):
@@ -1033,6 +1034,8 @@ def _lay_match_hp_keys(gpa_data):
 
 
 def _kiem_tra_dot_dk_user():
+    if not caithien_mod.doc_bat_canh_dk():
+        return "ĐK Học: tắt"
     ct_id = _lay_ctdt_hoac_cap_nhat()
     res = caithien_mod.kiem_tra_dot_api_user(goi_api, USER_ID, ct_id, _trong_gio_yen_tinh)
     res_ct = str(res.get("ct_id") or "").strip()
@@ -1095,6 +1098,7 @@ def xu_ly_lenh(raw_text):
             "• /caithien [gpa] — Đề xuất môn học lại / cải thiện, giả lập GPA & học phí 1,5x\n"
             "• /dongia [tiền | auto] — Xem/cài đơn giá 1 tín chỉ thường\n"
             "• /dotdk — Kiểm tra đợt đăng ký học / nguyện vọng (cổng SV)\n"
+            "• /canhdk [bat | tat] — Bật/tắt thông báo tự động kỳ đăng ký học (mặc định tắt)\n"
             "• /hocphi — Xem công nợ học phí\n"
             "• /thanhtoan — Tạo mã QR thanh toán BIDV\n"
             "• /login <msv> <mk> — Đăng nhập tài khoản riêng\n"
@@ -1273,9 +1277,60 @@ def xu_ly_lenh(raw_text):
                     gpa_data = lay_du_lieu_gpa()
                 except Exception:
                     gpa_data = None
-            gui_telegram(caithien_mod.format_bao_cao_dot_dk(dot_state, gpa_data=gpa_data))
+            gui_telegram(
+                caithien_mod.format_bao_cao_dot_dk(
+                    dot_state,
+                    gpa_data=gpa_data,
+                    bat_canh_dk=caithien_mod.doc_bat_canh_dk(),
+                )
+            )
         except Exception as e:
             gui_telegram(f"⚠️ Lỗi kiểm tra đợt đăng ký: {e}")
+    elif cmd == "/canhdk":
+        try:
+            arg_n = " ".join(_bo_dau_vn(arg).lower().split())
+            if not arg_n:
+                moi = not caithien_mod.doc_bat_canh_dk()
+                caithien_mod.luu_bat_canh_dk(moi)
+                chi_xem = False
+            elif arg_n in ("bat", "on", "mo", "1", "true"):
+                moi = True
+                caithien_mod.luu_bat_canh_dk(True)
+                chi_xem = False
+            elif arg_n in ("tat", "off", "0", "false"):
+                moi = False
+                caithien_mod.luu_bat_canh_dk(False)
+                chi_xem = False
+            elif arg_n in ("status", "xem", "trangthai"):
+                moi = caithien_mod.doc_bat_canh_dk()
+                chi_xem = True
+            else:
+                gui_telegram("⚠️ Cú pháp: /canhdk (bật/tắt nhanh) | /canhdk bat | /canhdk tat")
+                return
+
+            if moi:
+                tieu_de = (
+                    "🔔 Thông báo tự động kỳ đăng ký học: ĐANG BẬT."
+                    if chi_xem
+                    else "🔔 Đã BẬT thông báo tự động kỳ đăng ký học lại / cải thiện."
+                )
+                gui_telegram(
+                    f"{tieu_de}\n"
+                    "Bot sẽ canh 2 cổng SV (#dangkyhoc, #nguyenvong) mỗi 15 phút (im lặng 23h–06h).\n"
+                    "💡 Kiểm tra ngay: /dotdk"
+                )
+            else:
+                tieu_de = (
+                    "🔕 Thông báo tự động kỳ đăng ký học: ĐANG TẮT."
+                    if chi_xem
+                    else "🔕 Đã TẮT thông báo tự động kỳ đăng ký học."
+                )
+                gui_telegram(
+                    f"{tieu_de}\n"
+                    "Bạn vẫn có thể bấm 📡 Đợt ĐK (/dotdk) hoặc 🎯 Học cải thiện (/caithien) bất cứ lúc nào."
+                )
+        except Exception as e:
+            gui_telegram(f"⚠️ Lỗi cấu hình canh đợt đăng ký: {e}")
     elif cmd == "/thanhtoan":
         try:
             img_bytes, msg = lay_qr_hoc_phi()
@@ -2132,6 +2187,7 @@ def _dong_bo_menu_lenh():
         {"command": "caithien", "description": "Đề xuất môn học lại / cải thiện & học phí 1,5x"},
         {"command": "dongia", "description": "Xem/cài đơn giá 1 tín chỉ thường"},
         {"command": "dotdk", "description": "Kiểm tra đợt đăng ký học / nguyện vọng"},
+        {"command": "canhdk", "description": "Bật/tắt tự canh đợt đăng ký học (mặc định tắt)"},
         {"command": "hocphi", "description": "Xem công nợ học phí"},
         {"command": "thanhtoan", "description": "Tạo mã QR thanh toán BIDV"},
         {"command": "login", "description": "Đăng nhập tài khoản sinh viên"},
@@ -2300,6 +2356,8 @@ def _doan_lenh_tu_nhien(text, is_admin=False):
         (("tuan sau",), "/tkbsau"),
         (("tuan nay", "lich hoc", "tkb"), "/tkbtuan"),
         (("lich thi", "khi nao thi", "bao gio thi", "sap thi", "mon thi", "co thi khong", "phong thi", "sbd"), "/lichthi"),
+        (("bat canh", "tat canh", "canh dk", "canh dang ky", "thong bao dang ky"), "/canhdk"),
+        (("don gia", "gia tin chi", "1 tin chi bao nhieu"), "/dongia"),
         (("dot dang ky", "ky dang ky", "mo lop hoc lai", "dang ky hoc lai", "nguyen vong"), "/dotdk"),
         (("cai thien", "hoc lai", "mon nao nen hoc", "keo gpa", "nang gpa", "hoc phi hoc lai", "hoc lai bao nhieu"), "/caithien"),
         (("gpa", "diem trung binh", "diem tich luy", "tich luy", "diem tb"), "/gpa"),

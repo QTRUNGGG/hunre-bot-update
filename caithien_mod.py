@@ -1171,6 +1171,19 @@ def xoa_don_gia_auto_cache():
     return luu_cfg_caithien(cfg)
 
 
+def doc_bat_canh_dk(cfg=None):
+    cfg = doc_cfg_caithien() if cfg is None else cfg
+    return bool(isinstance(cfg, dict) and cfg.get("canh_dk") is True)
+
+
+def luu_bat_canh_dk(bat):
+    cfg = doc_cfg_caithien()
+    if not isinstance(cfg, dict):
+        cfg = {}
+    cfg["canh_dk"] = bool(bat)
+    return luu_cfg_caithien(cfg)
+
+
 def _thoigian_sort_key(row):
     tg_id = _lay_str(row, ("ID", "DAOTAO_THOIGIANDAOTAO_ID", "THOIGIANDAOTAO_ID"))
     label = _lay_str(row, ("THOIGIAN", "TEN", "DAOTAO_THOIGIANDAOTAO_TEN", "THOIGIANDAOTAO_TEN", "MOTA"))
@@ -1808,10 +1821,12 @@ def tao_tom_tat_dot_moi(
     return "\n".join(lines).strip()
 
 
-def format_bao_cao_dot_dk(dot_state, gpa_data=None):
+def format_bao_cao_dot_dk(dot_state, gpa_data=None, bat_canh_dk=None):
     """Định dạng gọn lệnh /dotdk (chỉ 2 cổng API #dangkyhoc & #nguyenvong)."""
     dot_list = (dot_state or {}).get("dot_list") or []
     errors = (dot_state or {}).get("errors") or {}
+    if bat_canh_dk is None:
+        bat_canh_dk = doc_bat_canh_dk()
     ung_vien = []
     if gpa_data is not None and dot_list:
         pt = phan_tich_bang_diem(gpa_data)
@@ -1842,5 +1857,8 @@ def format_bao_cao_dot_dk(dot_state, gpa_data=None):
             lines.append(f"• {nhan}: ⚪ Đang đóng")
 
     lines.append("")
-    lines.append("⏱ Tự canh cổng SV mỗi 15 phút (im lặng 23h–06h)")
+    if bat_canh_dk:
+        lines.append("🔔 Tự canh cổng SV mỗi 15 phút: ĐANG BẬT (im lặng 23h–06h)")
+    else:
+        lines.append("🔕 Tự canh cổng SV: ĐANG TẮT · Bấm nút hoặc /canhdk để bật")
     return "\n".join(lines)
