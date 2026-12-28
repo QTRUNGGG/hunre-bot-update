@@ -862,7 +862,7 @@ def _hop_nhat_ban_ghi_mon(cu, moi):
 
 
 def phan_tich_bang_diem(data):
-    """Phân tích bảng điểm KetQuaHocTapCaNhan, lọc môn không tính GPA & tính ΔGPA B+/A."""
+    """Phân tích bảng điểm KetQuaHocTapCaNhan, lọc môn không tính GPA & tính ΔGPA B/B+/A."""
     if not isinstance(data, dict):
         return {
             "gpa_hien_tai": 0.0,
@@ -983,6 +983,7 @@ def phan_tich_bang_diem(data):
     mon_khong_gpa_bo_qua = []
 
     for m in tat_ca_mon:
+        m["delta_b"] = tinh_delta_gpa(m["tc"], m["diem_4"], 3.0, tc_tich_luy, la_mon_f=m["la_mon_f"], gpa_hien_tai=gpa_hien_tai) if m["tinh_gpa"] else 0.0
         m["delta_b_plus"] = tinh_delta_gpa(m["tc"], m["diem_4"], 3.5, tc_tich_luy, la_mon_f=m["la_mon_f"], gpa_hien_tai=gpa_hien_tai) if m["tinh_gpa"] else 0.0
         m["delta_a"] = tinh_delta_gpa(m["tc"], m["diem_4"], 4.0, tc_tich_luy, la_mon_f=m["la_mon_f"], gpa_hien_tai=gpa_hien_tai) if m["tinh_gpa"] else 0.0
         if m["la_mon_f"]:
@@ -1565,7 +1566,7 @@ def _fmt_dong_mon_de_xuat(mon, don_gia_tc, open_map=None, phi_hp_map=None, show_
     if not mon.get("tinh_gpa", True):
         info = f"   {tc_txt} · {mon['diem_chu']} · không tính GPA{phi_txt}"
     else:
-        info = f"   {tc_txt} · {mon['diem_chu']} → B+ {mon['delta_b_plus']:+.3f} | A {mon['delta_a']:+.3f}{phi_txt}"
+        info = f"   {tc_txt} · {mon['diem_chu']} → B {mon.get('delta_b', 0.0):+.3f} | B+ {mon['delta_b_plus']:+.3f} | A {mon['delta_a']:+.3f}{phi_txt}"
     return f"{prefix}{ten}{badge_mo}\n{info}"
 
 
@@ -1590,6 +1591,7 @@ def _fmt_danh_sach_cai_thien_gon(top_n, don_gia_tc, open_map=None, phi_hp_map=No
             key = (
                 m.get("diem_chu", ""),
                 m.get("tc", 0),
+                round(float(m.get("delta_b", 0.0)), 3),
                 round(float(m.get("delta_b_plus", 0.0)), 3),
                 round(float(m.get("delta_a", 0.0)), 3),
                 phi,
@@ -1600,12 +1602,12 @@ def _fmt_danh_sach_cai_thien_gon(top_n, don_gia_tc, open_map=None, phi_hp_map=No
             group_map[key].append(m)
 
         single_header_shown = bool(uu_tien)
-        for (chu, tc, db, da, phi), members in groups:
+        for (chu, tc, db0, db, da, phi), members in groups:
             if len(members) >= 2:
                 if lines:
                     lines.append("")
                 phi_suf = f" · ~{_fmt_tien(phi)}/môn" if phi > 0 else ""
-                lines.append(f"Nhóm {chu} ({_fmt_tc(tc)} · B+ {db:+.3f} | A {da:+.3f}{phi_suf})")
+                lines.append(f"Nhóm {chu} ({_fmt_tc(tc)} · B {db0:+.3f} | B+ {db:+.3f} | A {da:+.3f}{phi_suf})")
                 for m in members:
                     badge_mo = " 🟢" if (open_map and m.get("ma") and m["ma"] in open_map) else ""
                     lines.append(f"• {m.get('ten') or 'Môn học'}{badge_mo}")
@@ -1631,7 +1633,7 @@ def tao_bao_cao_cai_thien(
     cfg=None,
     tracuu_info=None,
 ):
-    """Tạo báo cáo gọn /caithien [gpa] gồm lọc GDTC/GDQP, gom nhóm môn C, giả lập B+/A & học phí 1,5x."""
+    """Tạo báo cáo gọn /caithien [gpa] gồm lọc GDTC/GDQP, gom nhóm môn C, giả lập B/B+/A & học phí 1,5x."""
     pt = phan_tich_bang_diem(gpa_data)
     open_map = (dot_state or {}).get("open_map") or {}
     phi_hp_map = (dot_state or {}).get("phi_hp_map") or {}
@@ -1664,7 +1666,11 @@ def tao_bao_cao_cai_thien(
     if gpa_muc_tieu is not None:
         lines.append("")
         lines.append(f"Mục tiêu GPA {gpa_muc_tieu:.2f}")
-        for nhan, d_moi in (("Kịch bản đạt B+ (3.5)", 3.5), ("Kịch bản đạt A (4.0)", 4.0)):
+        for nhan, d_moi in (
+            ("Kịch bản đạt B (3.0)", 3.0),
+            ("Kịch bản đạt B+ (3.5)", 3.5),
+            ("Kịch bản đạt A (4.0)", 4.0),
+        ):
             combo = chon_combo_muc_tieu(pt, gpa_muc_tieu, diem_gia_lap=d_moi, don_gia_tc=don_gia_tc)
             lines.append("")
             lines.append(nhan)
