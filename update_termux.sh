@@ -57,7 +57,15 @@ vals = {
 new_path = os.path.expanduser("~/tmp_upd/canh_diem.py")
 new_txt = open(new_path, encoding="utf-8").read()
 for k, v in vals.items():
-    new_txt = new_txt.replace(k, v)
+    var = k.strip("_")
+    new_txt = re.sub(
+        rf'^({var}\s*=\s*["\']?){re.escape(k)}(["\']?)',
+        lambda m, val=v: m.group(1) + val + m.group(2),
+        new_txt,
+        count=1,
+        flags=re.M,
+    )
+    
 for k in vals:
     if k in new_txt:
         raise SystemExit(f"Chua thay the duoc {k}!")
