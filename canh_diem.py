@@ -45,6 +45,7 @@ CHUCNANG_ID = "458922CCB7064213A3D94F7511852261"
 CHUONGTRINH_ID = "__CHUONGTRINH_ID__"
 KEY_TEN_MON = "P.DAOTAO_HOCPHAN_TEN||CASEWHENCT.DAOTAO_HOCPHAN_IDISNULLTHEN'(NGOAICHUONGTRINH)'ELSE''END"
 PHUT_CHECK_API = 15
+PHUT_CHECK_WEB = 60
 GIO_BAT_DAU_NHAC = 24
 GIO_YEN_TINH_BAT_DAU = 23
 GIO_YEN_TINH_KET_THUC = 6
@@ -949,45 +950,80 @@ def format_gpa(data):
     return "\n".join(lines)
 
 
-def _lay_ctdt_hoac_cap_nhat():
-    global CHUONGTRINH_ID
-    ct_id = str(CHUONGTRINH_ID or "").strip()
-    if ct_id:
-        return ct_id
-    ct_moi = caithien_mod.lay_ctdt_dkh(goi_api, USER_ID)
-    if ct_moi:
-        CHUONGTRINH_ID = ct_moi
-        try:
-            cid = str(TELE_CHAT_ID)
+def _luu_ctdt_cache(ct_moi):
+    global CHUONGTRINH_ID, ADMIN_CHUONGTRINH_ID
+    ct_moi = str(ct_moi or "").strip()
+    if not ct_moi or ct_moi == "__CHUONGTRINH_ID__":
+        return ""
+    CHUONGTRINH_ID = ct_moi
+    cid = str(TELE_CHAT_ID or "").strip()
+    if cid and cid == str(globals().get("ADMIN_CHAT_ID", "")):
+        ADMIN_CHUONGTRINH_ID = ct_moi
+    try:
+        caithien_mod.luu_ctdt_cache(ct_moi)
+    except Exception:
+        pass
+    try:
+        if cid:
             users = _doc_users()
-            if cid in users and isinstance(users[cid], dict):
-                users[cid]["chuongtrinh_id"] = ct_moi
-                _luu_users(users)
-        except Exception:
-            pass
-    return ct_moi or ""
+            entry = users.setdefault(cid, {"user_id": USER_ID})
+            if not isinstance(entry, dict):
+                entry = {"user_id": USER_ID}
+                users[cid] = entry
+            if not entry.get("user_id") and USER_ID:
+                entry["user_id"] = USER_ID
+            entry["chuongtrinh_id"] = ct_moi
+            _luu_users(users)
+    except Exception:
+        pass
+    return ct_moi
 
 
-def _lay_du_lieu_phu_caithien():
+def _lay_ctdt_hoac_cap_nhat():
+    ct_id = str(CHUONGTRINH_ID or "").strip()
+    if ct_id and ct_id != "__CHUONGTRINH_ID__":
+        return ct_id
+    try:
+        cfg_ct = str(caithien_mod.doc_cfg_caithien().get("chuongtrinh_id") or "").strip()
+    except Exception:
+        cfg_ct = ""
+    if cfg_ct and cfg_ct != "__CHUONGTRINH_ID__":
+        return _luu_ctdt_cache(cfg_ct)
+    ct_moi = ""
+    try:
+        ct_moi = lay_chuongtrinh_id(USER_ID)
+    except Exception:
+        ct_moi = ""
+    if not ct_moi:
+        ct_moi = caithien_mod.lay_ctdt_dkh(goi_api, USER_ID)
+    if ct_moi:
+        return _luu_ctdt_cache(ct_moi)
+    return ""
+
+
+def _lay_du_lieu_phu_caithien(ct_id="", dot_list=None):
     tc_data = None
     tc_dkh_data = None
     try:
         tc_data = lay_thong_tin_hoc_phi()
     except Exception:
         pass
-    try:
-        tc_dkh_data = caithien_mod.lay_tinh_trang_taichinh_dkh(goi_api, USER_ID)
-    except Exception:
-        pass
+    kh_id = next((kh["id"] for kh in (dot_list or []) if isinstance(kh, dict) and kh.get("loai") == "dkh" and kh.get("id")), "")
+    if ct_id and kh_id:
+        try:
+            tc_dkh_data = caithien_mod.lay_tinh_trang_taichinh_dkh(goi_api, USER_ID, ct_id, kh_id)
+        except Exception:
+            pass
     return tc_data, tc_dkh_data
 
 
 def _kiem_tra_dot_dk_user():
-    global CHUONGTRINH_ID
     ct_id = _lay_ctdt_hoac_cap_nhat()
     res = caithien_mod.kiem_tra_dot_api_user(goi_api, USER_ID, ct_id, _trong_gio_yen_tinh)
-    if res.get("ct_id") and not CHUONGTRINH_ID:
-        CHUONGTRINH_ID = res["ct_id"]
+    res_ct = str(res.get("ct_id") or "").strip()
+    if res_ct and (not CHUONGTRINH_ID or CHUONGTRINH_ID == "__CHUONGTRINH_ID__"):
+        _luu_ctdt_cache(res_ct)
+    ct_dung = res_ct or ct_id
     moi = res.get("moi") or []
     errors = res.get("errors") or {}
     if moi:
@@ -996,7 +1032,7 @@ def _kiem_tra_dot_dk_user():
             gpa_data = lay_du_lieu_gpa()
         except Exception:
             pass
-        tc_data, tc_dkh_data = _lay_du_lieu_phu_caithien()
+        tc_data, tc_dkh_data = _lay_du_lieu_phu_caithien(ct_dung, res.get("hien_tai"))
         noi_dung = caithien_mod.tao_tom_tat_dot_moi(
             dot_moi=moi,
             gpa_data=gpa_data,
@@ -1088,13 +1124,16 @@ def xu_ly_lenh(raw_text):
                     gui_telegram("⚠️ GPA mục tiêu phải nằm trong khoảng 0 < GPA ≤ 4.0 (ví dụ: /caithien 3.2).")
                     return
             gpa_data = lay_du_lieu_gpa()
-            tc_data, tc_dkh_data = _lay_du_lieu_phu_caithien()
             dot_state = None
+            ct_id = ""
             try:
                 ct_id = _lay_ctdt_hoac_cap_nhat()
                 dot_state = caithien_mod.lay_trang_thai_dot_api(goi_api, USER_ID, ct_id)
+                if dot_state and dot_state.get("ct_id") and (not CHUONGTRINH_ID or CHUONGTRINH_ID == "__CHUONGTRINH_ID__"):
+                    ct_id = _luu_ctdt_cache(dot_state["ct_id"])
             except Exception:
                 dot_state = None
+            tc_data, tc_dkh_data = _lay_du_lieu_phu_caithien(ct_id, (dot_state or {}).get("dot_list"))
             gui_telegram(
                 caithien_mod.tao_bao_cao_cai_thien(
                     gpa_data=gpa_data,
@@ -2274,6 +2313,7 @@ if __name__ == "__main__":
     threading.Thread(target=_dong_bo_menu_lenh, daemon=True).start()
     threading.Thread(target=lang_nghe_telegram, daemon=True).start()
     lan_check_api = 0
+    lan_check_web = 0
     loi_cong_lien_tiep = 0
     da_bao_cong_sap = False
     cong_sap_tu = 0.0
@@ -2283,6 +2323,7 @@ if __name__ == "__main__":
             if not _dang_bao_tri():
                 now_ts = time.time()
                 den_gio_api = (now_ts - lan_check_api >= PHUT_CHECK_API * 60)
+                den_gio_web = (now_ts - lan_check_web >= PHUT_CHECK_WEB * 60)
                 ds_users = list(_tat_ca_users().keys())
                 ok_cnt, err_cnt = 0, 0
                 loi_khong_phai_mk = False
@@ -2290,14 +2331,8 @@ if __name__ == "__main__":
                     try:
                         with _chuyen_user(cid) as u_info:
                             if den_gio_api:
-                                if cid != ADMIN_CHAT_ID and not CHUONGTRINH_ID:
-                                    ct_moi = lay_chuongtrinh_id(USER_ID)
-                                    if ct_moi:
-                                        CHUONGTRINH_ID = ct_moi
-                                        users = _doc_users()
-                                        if cid in users and isinstance(users[cid], dict):
-                                            users[cid]["chuongtrinh_id"] = ct_moi
-                                            _luu_users(users)
+                                if not CHUONGTRINH_ID or CHUONGTRINH_ID == "__CHUONGTRINH_ID__":
+                                    _lay_ctdt_hoac_cap_nhat()
                                 kq_log = []
                                 ds_loi = []
                                 for ten, fn in [
@@ -2364,7 +2399,7 @@ if __name__ == "__main__":
                                 loi_khong_phai_mk = True
                             _USER_STATUS[cid] = {"ok": False, "time": time.time(), "err": str(e)}
                         print(f"[{time.strftime('%H:%M:%S')}] Lỗi user {cid}: {e}")
-                if den_gio_api:
+                if den_gio_web:
                     try:
                         moi_web = caithien_mod.kiem_tra_dot_web_moi(ROOT_DIR, _trong_gio_yen_tinh)
                         if moi_web:
@@ -2372,6 +2407,8 @@ if __name__ == "__main__":
                             _gui_thong_bao_web_moi(moi_web, ds_users)
                     except Exception as e:
                         print(f"[{time.strftime('%H:%M:%S')}] Lỗi kiểm tra web HUNRE: {e}")
+                    lan_check_web = time.time()
+                if den_gio_api:
                     lan_check_api = time.time()
                     _LAST_CHECK_TIME = lan_check_api
                     _LAST_CHECK_OK = ok_cnt

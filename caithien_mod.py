@@ -204,16 +204,32 @@ def _la_co_sai_ro_rang(v):
 # A. Bộ gọi API Đăng ký học, Nguyện vọng & Tài chính (Read-Only)
 # ============================================================
 
+_LOGGED_RAW_SAMPLES = set()
+
+
+def _log_raw_sample_once(tag, rows):
+    if not rows or tag in _LOGGED_RAW_SAMPLES:
+        return
+    _LOGGED_RAW_SAMPLES.add(tag)
+    try:
+        print(f"[CaiThien RAW:{tag}] {json.dumps(rows[0], ensure_ascii=False)[:1000]}", flush=True)
+    except Exception as e:
+        print(f"[CaiThien RAW:{tag}] (lỗi serialize: {e})", flush=True)
+
+
 def lay_ctdt_dkh(api, uid):
-    action = "TS_DKH_CHUNG1_MH/DSA4BRICKTQuLyYVMygvKQPP"
-    payload = {
-        "action": action,
-        "func": "PKG_DANGKYHOC_CHUNG1.LayDSChuongTrinh",
-        "iM": KEY_AD,
-        "strQLSV_NguoiHoc_Id": uid,
-        "strNguoiThucHien_Id": uid,
-    }
-    for prefix in ("TS", "DKH"):
+    candidates = (
+        ("TS", "TS_DKH_CHUNG1_MH/DSA4BRICKTQuLyYVMygvKQPP", "PKG_DANGKYHOC_CHUNG1.LayDSChuongTrinh"),
+        ("DKH", "DKH_Chung_MH/DSA4BRICKTQuLyYVMygvKQPP", "pkg_dangkyhoc_chung.LayDSChuongTrinh"),
+    )
+    for prefix, action, func in candidates:
+        payload = {
+            "action": action,
+            "func": func,
+            "iM": KEY_AD,
+            "strQLSV_NguoiHoc_Id": uid,
+            "strNguoiThucHien_Id": uid,
+        }
         try:
             res = api(action, payload, base_url=API_BASES[prefix])
             for r in _trich_ds_rows(res):
@@ -236,7 +252,9 @@ def lay_ds_kehoach_dkh(api, uid, ct_id):
         "strNguoiThucHien_Id": uid,
     }
     res = api(action, payload, base_url=API_BASES["NS"])
-    return _trich_ds_rows(res)
+    rows = _trich_ds_rows(res)
+    _log_raw_sample_once("kehoach_dkh", rows)
+    return rows
 
 
 def lay_ds_hocphan_dang_to_chuc(api, uid, ct_id, kh_id):
@@ -251,7 +269,9 @@ def lay_ds_hocphan_dang_to_chuc(api, uid, ct_id, kh_id):
         "strNguoiThucHien_Id": uid,
     }
     res = api(action, payload, base_url=API_BASES["XLHV"])
-    return _trich_ds_rows(res)
+    rows = _trich_ds_rows(res)
+    _log_raw_sample_once("hocphan_to_chuc", rows)
+    return rows
 
 
 def lay_ds_kehoach_nguyenvong(api, uid, ct_id):
@@ -265,7 +285,9 @@ def lay_ds_kehoach_nguyenvong(api, uid, ct_id):
         "strNguoiThucHien_Id": uid,
     }
     res = api(action, payload, base_url=API_BASES["DKH"])
-    return _trich_ds_rows(res)
+    rows = _trich_ds_rows(res)
+    _log_raw_sample_once("kehoach_nguyenvong", rows)
+    return rows
 
 
 def lay_ds_kieu_nguyenvong(api, uid, ct_id, kh_id):
@@ -299,12 +321,18 @@ def lay_ds_hp_chua_dk_nguyenvong(api, uid, ct_id, kh_id, kieu_id=""):
     return _trich_ds_rows(res)
 
 
-def lay_tinh_trang_taichinh_dkh(api, uid):
+def lay_tinh_trang_taichinh_dkh(api, uid, ct_id="", kh_id=""):
+    ct_id = str(ct_id or "").strip()
+    kh_id = str(kh_id or "").strip()
+    if not ct_id or not kh_id:
+        return None
     action = "TC_ThongTin_MH/DSA4BRIVKC8pFTMgLyYVICgCKSgvKQUKCQPP"
     payload = {
         "action": action,
         "func": "pkg_taichinh_thongtin.LayDSTinhTrangTaiChinhDKH",
         "iM": KEY_AD,
+        "strDaoTao_ChuongTrinh_Id": ct_id,
+        "strDangKy_KeHoachDangKy_Id": kh_id,
         "strQLSV_NguoiHoc_Id": uid,
         "strNguoiThucHien_Id": uid,
         "strNguonDuLieu_Id": "",
@@ -334,12 +362,12 @@ def lay_phi_theo_hocphan(api, uid, ct_id, kh_id, kieu_id="", ds_hp_id=""):
 # B. Theo dõi website hunre.edu.vn/Dao-tao-dai-hoc
 # ============================================================
 
-_DATE_RE = re.compile(r"\b(\d{1,2}[/-]\d{1,2}[/-]\d{4})\b")
+_DATE_RE = re.compile(r"\b(\d{1,2}[/.-]\d{1,2}[/.-]\d{4})\b")
 _DK_TIME_RE = re.compile(
-    r"(th[oờ]i\s*gian\s*[dđ][aă]ng\s*k[yý][^.\n]{0,180}|"
-    r"[dđ][aă]ng\s*k[yý]\s*t[uừ][^.\n]{0,180}|"
-    r"t[uừ]\s*\d{1,2}[:h]\d{0,2}\s*ng[aà]y[^.\n]{0,140}|"
-    r"t[uừ]\s*ng[aà]y\s*\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\s*[dđ][eế]n[^.\n]{0,100})",
+    r"(th[oờ]i\s*gian\s*[dđ][aă]ng\s*k[yý](?:[^\n.]|\.(?=\d)){0,180}|"
+    r"[dđ][aă]ng\s*k[yý]\s*t[uừ](?:[^\n.]|\.(?=\d)){0,180}|"
+    r"t[uừ]\s*\d{1,2}[:h]\d{0,2}\s*ng[aà]y(?:[^\n.]|\.(?=\d)){0,140}|"
+    r"t[uừ]\s*ng[aà]y\s*\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}\s*[dđ][eế]n(?:[^\n.]|\.(?=\d)){0,100})",
     re.I,
 )
 
@@ -547,12 +575,12 @@ def kiem_tra_dot_web_moi(root_dir, trong_gio_yen_tinh_fn=None, url=URL_WEB_DAO_T
 # ============================================================
 
 def _chuan_hoa_hoc_phan_mo(r, loai_dot="dkh", default_kieu=""):
-    ma = _lay_str(r, ("MAHOCPHAN", "DAOTAO_HOCPHAN_MA", "HOCPHAN_MA", "MA")).upper()
-    ten = _lay_str(r, (KEY_TEN_MON, "TENHOCPHAN", "DAOTAO_HOCPHAN_TEN", "HOCPHAN_TEN", "TEN"))
+    ma = _lay_str(r, ("MAHOCPHAN", "MA_HOCPHAN", "DAOTAO_HOCPHAN_MA", "HOCPHAN_MA", "MA")).upper()
+    ten = _lay_str(r, (KEY_TEN_MON, "TENHOCPHAN", "TEN_HOCPHAN", "DAOTAO_HOCPHAN_TEN", "HOCPHAN_TEN", "TEN"))
     hp_id = _lay_str(r, ("DAOTAO_HOCPHAN_ID", "HOCPHAN_ID", "ID"))
     tc = _lay_so(r, ("HOCTRINH", "SOTINCHI", "DAOTAO_HOCPHAN_HOCTRINH", "TONGSOTINCHI", "SO_TC", "TC"), 0.0)
     kieu_ten = _lay_str(r, ("KIEUHOC_TEN", "DAOTAO_KIEUHOC_TEN", "HINHTHUCHOC_TEN", "TENKIEUHOC"), default_kieu)
-    kieu_id = _lay_str(r, ("KIEUHOC_ID", "DAOTAO_KIEUHOC_ID", "KIEUDANGKY_ID"))
+    kieu_id = _lay_str(r, ("KIEUHOC_ID", "DAOTAO_KIEUHOC_ID", "DAOTAO_KIEUHOC_MA", "KIEUDANGKY_ID"))
     kt_n = _norm(kieu_ten)
     la_hl_ct = any(k in kt_n for k in ("hoc lai", "cai thien", "nang diem", "hoc bu"))
     return {
@@ -568,14 +596,14 @@ def _chuan_hoa_hoc_phan_mo(r, loai_dot="dkh", default_kieu=""):
 
 
 def _chuan_hoa_kehoach(r, loai="dkh"):
-    pid = _lay_str(r, ("ID", "DANGKY_KEHOACHDANGKY_ID", "KEHOACHDANGKY_ID", "MA"))
+    pid = _lay_str(r, ("ID", "DANGKY_KEHOACHDANGKY_ID", "KEHOACHDANGKY_ID", "DANGKY_KEHOACHDANGKY_MA", "MA"))
     ten = _lay_str(
         r,
         ("TENKEHOACH", "DANGKY_KEHOACHDANGKY_TEN", "TENKEHOACHDANGKY", "TEN", "MOTA"),
         "Đợt đăng ký học" if loai == "dkh" else "Đợt đăng ký nguyện vọng",
     )
-    bat_dau = _lay_str(r, ("NGAYBATDAU", "THOIGIANBATDAU", "NGAYBATDAUDANGKY", "TUNGAY"))
-    ket_thuc = _lay_str(r, ("NGAYKETTHUC", "THOIGIANKETTHUC", "NGAYKETTHUCDANGKY", "DENNGAY"))
+    bat_dau = _lay_str(r, ("NGAYBATDAU", "NGAYBATDAU_DK", "THOIGIANBATDAU", "NGAYBATDAUDANGKY", "TUNGAY"))
+    ket_thuc = _lay_str(r, ("NGAYKETTHUC", "NGAYKETTHUC_DK", "THOIGIANKETTHUC", "NGAYKETTHUCDANGKY", "DENNGAY"))
     return {
         "key": f"{loai}:{pid}" if pid else f"{loai}:{_norm(ten)}",
         "loai": loai,
@@ -880,16 +908,32 @@ def _trich_gpa_tich_luy_tu_rs(data):
     return gpa_4, tc_tl, tc_theo_ky
 
 
-def tinh_delta_gpa(tc, diem_cu, diem_moi, tc_tich_luy, la_mon_f=False):
+def tinh_delta_gpa(tc, diem_cu, diem_moi, tc_tich_luy, la_mon_f=False, gpa_hien_tai=0.0):
     tc = float(tc or 0)
     tc_tl = float(tc_tich_luy or 0)
     if tc <= 0:
         return 0.0
     if la_mon_f:
-        return (tc * float(diem_moi)) / (tc_tl + tc) if (tc_tl + tc) > 0 else 0.0
+        if tc_tl <= 0:
+            return float(diem_moi)
+        return (tc * (float(diem_moi) - float(gpa_hien_tai))) / (tc_tl + tc)
     if tc_tl <= 0 or float(diem_moi) <= float(diem_cu):
         return 0.0
     return (tc * (float(diem_moi) - float(diem_cu))) / tc_tl
+
+
+def _hop_nhat_ban_ghi_mon(cu, moi):
+    if cu["_rank"] <= moi["_rank"]:
+        winner, loser = dict(moi), cu
+    else:
+        winner, loser = dict(cu), moi
+    if winner["tc"] <= 0 and loser["tc"] > 0:
+        winner["tc"] = loser["tc"]
+    if not winner["ma"] and loser["ma"]:
+        winner["ma"] = loser["ma"]
+    if not winner["hp_id"] and loser["hp_id"]:
+        winner["hp_id"] = loser["hp_id"]
+    return winner
 
 
 def phan_tich_bang_diem(data):
@@ -908,8 +952,10 @@ def phan_tich_bang_diem(data):
 
     gpa_rs, tc_rs, tc_theo_ky = _trich_gpa_tich_luy_tu_rs(data)
 
-    # Gom bản ghi tốt nhất theo từng học phần
+    # Gom bản ghi tốt nhất theo từng học phần (hỗ trợ gộp khác key MA/ID/tên và giữ lại tc > 0)
     by_ma = {}
+    id_to_key = {}
+    name_to_key = {}
     for rs_name, rows in data.items():
         if rs_name in ("rsDiemThanhPhan", "rsDiemTrungBinhChung") or not isinstance(rows, list):
             continue
@@ -919,12 +965,12 @@ def phan_tich_bang_diem(data):
             chu = _lay_str(r, ("DIEMCHU", "DIEM_CHU", "DIEMQUYDOI_TEN", "DIEMCHU_TEN")).upper()
             if chu not in THANG_DIEM_CHU:
                 continue
-            ma = _lay_str(r, ("DAOTAO_HOCPHAN_MA", "MAHOCPHAN", "DAOTAO_HOCPHAN_ID")).upper()
-            ten = _lay_str(r, (KEY_TEN_MON, "DAOTAO_HOCPHAN_TEN", "TENHOCPHAN", "HOCPHAN_TEN", "TENMON", "TEN"), ma or "Môn học")
-            key = ma or _norm(ten)
-            if not key:
-                continue
+            ma = _lay_str(r, ("DAOTAO_HOCPHAN_MA", "MAHOCPHAN")).upper()
             hp_id = _lay_str(r, ("DAOTAO_HOCPHAN_ID", "HOCPHAN_ID"))
+            ten = _lay_str(r, (KEY_TEN_MON, "DAOTAO_HOCPHAN_TEN", "TENHOCPHAN", "HOCPHAN_TEN", "TENMON", "TEN"), ma or hp_id or "Môn học")
+            ten_norm = _norm(ten)
+            if not (ma or hp_id or ten_norm):
+                continue
             tc = _lay_so(r, ("HOCTRINH", "SOTINCHI", "DAOTAO_HOCPHAN_HOCTRINH", "TONGSOTINCHI", "SO_TC", "TC"), 0.0)
             diem_tk = _lay_str(r, ("DIEM", "DIEMTONGKET", "DIEMTK", "DIEMSO", "DIEM_HP"))
             diem_4 = THANG_DIEM_CHU[chu]
@@ -948,8 +994,50 @@ def phan_tich_bang_diem(data):
                 "la_mon_f": chu == "F",
                 "_rank": rank,
             }
-            if key not in by_ma or by_ma[key]["_rank"] <= rank:
-                by_ma[key] = item
+
+            matched_keys = []
+            if ma and ma in by_ma:
+                matched_keys.append(ma)
+            if hp_id:
+                k_id = id_to_key.get(hp_id, "")
+                if k_id and k_id in by_ma and k_id not in matched_keys:
+                    old_ma = by_ma[k_id].get("ma", "")
+                    if not ma or not old_ma or old_ma == ma:
+                        matched_keys.append(k_id)
+            if ten_norm:
+                k_nm = name_to_key.get(ten_norm, "")
+                if k_nm and k_nm in by_ma and k_nm not in matched_keys:
+                    old_ma = by_ma[k_nm].get("ma", "")
+                    old_id = by_ma[k_nm].get("hp_id", "")
+                    if (not ma or not old_ma) and (not hp_id or not old_id or old_id == hp_id):
+                        matched_keys.append(k_nm)
+
+            canonical_key = ma or (matched_keys[0] if matched_keys else (hp_id or ten_norm))
+            existing = None
+            for mk in matched_keys:
+                prev = by_ma.pop(mk) if mk != canonical_key else by_ma.get(mk)
+                if prev is None:
+                    continue
+                existing = prev if existing is None else _hop_nhat_ban_ghi_mon(existing, prev)
+
+            final = item if existing is None else _hop_nhat_ban_ghi_mon(existing, item)
+            by_ma[canonical_key] = final
+
+            for mk in matched_keys:
+                if mk != canonical_key:
+                    for dmap in (id_to_key, name_to_key):
+                        for k_ref, v_ref in list(dmap.items()):
+                            if v_ref == mk:
+                                dmap[k_ref] = canonical_key
+            if final["hp_id"]:
+                id_to_key[final["hp_id"]] = canonical_key
+            if hp_id:
+                id_to_key[hp_id] = canonical_key
+            if ten_norm:
+                name_to_key[ten_norm] = canonical_key
+            final_tn = _norm(final.get("ten", ""))
+            if final_tn:
+                name_to_key[final_tn] = canonical_key
 
     tat_ca_mon = list(by_ma.values())
 
@@ -970,8 +1058,8 @@ def phan_tich_bang_diem(data):
     mon_khong_gpa_bo_qua = []
 
     for m in tat_ca_mon:
-        m["delta_b_plus"] = tinh_delta_gpa(m["tc"], m["diem_4"], 3.5, tc_tich_luy, la_mon_f=m["la_mon_f"]) if m["tinh_gpa"] else 0.0
-        m["delta_a"] = tinh_delta_gpa(m["tc"], m["diem_4"], 4.0, tc_tich_luy, la_mon_f=m["la_mon_f"]) if m["tinh_gpa"] else 0.0
+        m["delta_b_plus"] = tinh_delta_gpa(m["tc"], m["diem_4"], 3.5, tc_tich_luy, la_mon_f=m["la_mon_f"], gpa_hien_tai=gpa_hien_tai) if m["tinh_gpa"] else 0.0
+        m["delta_a"] = tinh_delta_gpa(m["tc"], m["diem_4"], 4.0, tc_tich_luy, la_mon_f=m["la_mon_f"], gpa_hien_tai=gpa_hien_tai) if m["tinh_gpa"] else 0.0
         if m["la_mon_f"]:
             if m["tinh_gpa"]:
                 mon_f_gpa.append(m)
@@ -1024,7 +1112,7 @@ def chon_combo_muc_tieu(phan_tich, gpa_muc_tieu, diem_gia_lap=4.0, don_gia_tc=0)
     nhom_cp = [m for m in phan_tich.get("mon_cai_thien", []) if m.get("diem_chu") == "C+" and m.get("tc", 0) > 0]
 
     def _eff(m):
-        d = tinh_delta_gpa(m["tc"], m["diem_4"], diem_gia_lap, tc_cur, la_mon_f=m["la_mon_f"])
+        d = tinh_delta_gpa(m["tc"], m["diem_4"], diem_gia_lap, tc_cur, la_mon_f=m["la_mon_f"], gpa_hien_tai=gpa_cur)
         return d / float(m["tc"]) if m["tc"] > 0 else 0.0
 
     # Ưu tiên F -> D/D+/C -> (tự mở rộng C+ nếu chưa đủ)
@@ -1043,14 +1131,14 @@ def chon_combo_muc_tieu(phan_tich, gpa_muc_tieu, diem_gia_lap=4.0, don_gia_tc=0)
         for m in pool:
             if cur_gpa >= muc_tieu - 1e-9:
                 break
-            d = tinh_delta_gpa(m["tc"], m["diem_4"], diem_gia_lap, cur_tc, la_mon_f=m["la_mon_f"])
-            if d <= 0:
+            d = tinh_delta_gpa(m["tc"], m["diem_4"], diem_gia_lap, cur_tc, la_mon_f=m["la_mon_f"], gpa_hien_tai=cur_gpa)
+            if not m["la_mon_f"] and d <= 0:
                 continue
             if pool_name == "cp":
                 mo_rong_c_plus = True
             if m["la_mon_f"]:
                 cur_tc += float(m["tc"])
-            cur_gpa = min(4.0, cur_gpa + d)
+            cur_gpa = max(0.0, min(4.0, cur_gpa + d))
             entry = dict(m)
             entry["delta_chon"] = d
             entry["hoc_phi"] = tinh_hoc_phi_du_tinh(m["tc"], don_gia_tc)
@@ -1085,6 +1173,16 @@ def tinh_hoc_phi_du_tinh(so_tc, don_gia_tc, he_so=HE_SO_HOC_LAI):
 
 def doc_cfg_caithien():
     return _doc_json_an_toan(FILE_CFG, {})
+
+
+def luu_ctdt_cache(ct_id):
+    ct_id = str(ct_id or "").strip()
+    if not ct_id or ct_id == "__CHUONGTRINH_ID__":
+        return doc_cfg_caithien()
+    cfg = doc_cfg_caithien()
+    cfg["chuongtrinh_id"] = ct_id
+    _ghi_json_an_toan(FILE_CFG, cfg)
+    return cfg
 
 
 def luu_don_gia_thu_cong(don_gia_tc):
@@ -1158,7 +1256,13 @@ def _la_khoan_hoc_phi_thuong(row):
     tn = _norm(text)
     if any(kw in tn for kw in TU_KHOA_LOAI_TRU_HOC_PHI):
         return False
-    # Nếu có tên nội dung rõ ràng mà không phải học phí/tín chỉ thì thận trọng bỏ qua khoản linh tinh
+    # Chấp nhận dòng chi tiết học phần có sẵn đơn giá hoặc đủ (số tín chỉ + số tiền)
+    co_don_gia = _lay_so(row, ("DONGIA", "DONGIA_TINCHI", "MUCDONG", "DONGIA_TC", "HOCPHI_1TC", "GIA_TINCHI"), 0.0) > 0
+    co_tc = _lay_so(row, ("SOTINCHI", "TONGSOTINCHI", "HOCTRINH", "SO_TC", "TC"), 0.0) > 0
+    co_tien = _lay_so(row, ("SOTIEN", "PHAINOP", "HOCPHI", "THANHTIEN", "TONGTIEN", "MUCTHU"), 0.0) > 0
+    if co_don_gia or (co_tc and co_tien):
+        return True
+    # Nếu là dòng tổng hợp không có DONGIA/SOTINCHI mà không phải học phí/tín chỉ thì bỏ qua
     if tn and ("hoc phi" not in tn and "tin chi" not in tn and "hk" not in tn and "hoc ky" not in tn):
         return False
     return True
@@ -1320,7 +1424,7 @@ def _fmt_dong_mon_de_xuat(mon, don_gia_tc, open_map=None, phi_hp_map=None, show_
         info += " | Không tính GPA — cần qua môn"
         lines.append(info)
     else:
-        info += f" | ΔGPA: B+ +{mon['delta_b_plus']:.3f} / A +{mon['delta_a']:.3f}"
+        info += f" | ΔGPA: B+ {mon['delta_b_plus']:+.3f} / A {mon['delta_a']:+.3f}"
         lines.append(info)
     phi_api = _tim_phi_tham_khao(mon, phi_hp_map)
     if phi_api > 0:
@@ -1388,11 +1492,11 @@ def tao_bao_cao_cai_thien(
                 tag_mo = " 🟢 Đang mở ĐK" if m.get("ma") and m["ma"] in open_map else ""
                 hp_txt = f" | ~{_fmt_tien(m['hoc_phi'])}" if m.get("hoc_phi", 0) > 0 else ""
                 lines.append(
-                    f"   {i}. {m['ten']} ({m['diem_chu']}, {m['tc']} TC){tag_mo} → +{m['delta_chon']:.3f}{hp_txt}"
+                    f"   {i}. {m['ten']} ({m['diem_chu']}, {m['tc']} TC){tag_mo} → {m['delta_chon']:+.3f}{hp_txt}"
                 )
             lines.append(
                 f"   ⇒ Tổng: {len(combo['ds_chon'])} môn • {combo['tong_tc']} TC • "
-                f"GPA dự kiến: {combo['gpa_sau']:.2f} (+{combo['tong_delta']:.3f})"
+                f"GPA dự kiến: {combo['gpa_sau']:.2f} ({combo['tong_delta']:+.3f})"
             )
             if combo["hoc_phi"] > 0:
                 lines.append(f"   💸 Tổng học phí dự tính (1,5x): {_fmt_tien(combo['hoc_phi'])}")
@@ -1514,7 +1618,7 @@ def tao_tom_tat_dot_moi(
             for m in top_ct:
                 hp_txt = f" | ~{_fmt_tien(tinh_hoc_phi_du_tinh(m['tc'], don_gia_tc))}" if don_gia_tc > 0 and m["tc"] > 0 else ""
                 lines.append(
-                    f"• {m['ten']} ({m['diem_chu']}, {m['tc']} TC) → ΔA +{m['delta_a']:.3f}{hp_txt}"
+                    f"• {m['ten']} ({m['diem_chu']}, {m['tc']} TC) → ΔA {m['delta_a']:+.3f}{hp_txt}"
                 )
             lines.append("")
 
@@ -1576,5 +1680,5 @@ def format_bao_cao_dot_dk(dot_state, web_list=None, web_err=""):
         lines.append("⚪ Chưa thấy thông báo học lại / cải thiện / kỳ phụ mới.")
 
     lines.append("")
-    lines.append("💡 Bot tự canh mỗi 15 phút và sẽ báo ngay khi có đợt mới (ngoài 23h–06h).")
+    lines.append("💡 Bot tự canh API mỗi 15 phút, website mỗi 60 phút và sẽ báo ngay khi có đợt mới (ngoài 23h–06h).")
     return "\n".join(lines)
