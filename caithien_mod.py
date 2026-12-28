@@ -5,19 +5,9 @@ import os
 import re
 import time
 import unicodedata
-from datetime import datetime
-from html.parser import HTMLParser
-from urllib.parse import urljoin
-
-import requests
 
 KEY_AD = "AzzSystem"
 HE_SO_HOC_LAI = 1.5
-URL_WEB_DAO_TAO = "https://hunre.edu.vn/Dao-tao-dai-hoc"
-UA_WEB = (
-    "Mozilla/5.0 (Linux; Android 12; K) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
-)
 
 API_BASES = {
     "DKH": "https://student.hunre.edu.vn/dangkyhocapi/api/",
@@ -32,7 +22,6 @@ API_BASES = {
 
 FILE_CFG = "caithien_cfg.json"
 FILE_DOT_API = "dot_dkh_api_cu.json"
-FILE_DOT_WEB = "dot_dangky_web_cu.json"
 
 KEY_TEN_MON = "P.DAOTAO_HOCPHAN_TEN||CASEWHENCT.DAOTAO_HOCPHAN_IDISNULLTHEN'(NGOAICHUONGTRINH)'ELSE''END"
 
@@ -359,219 +348,7 @@ def lay_phi_theo_hocphan(api, uid, ct_id, kh_id, kieu_id="", ds_hp_id=""):
 
 
 # ============================================================
-# B. Theo dõi website hunre.edu.vn/Dao-tao-dai-hoc
-# ============================================================
-
-_DATE_RE = re.compile(r"\b(\d{1,2}[/.-]\d{1,2}[/.-]\d{4})\b")
-_DK_TIME_RE = re.compile(
-    r"(th[oờ]i\s*gian\s*[dđ][aă]ng\s*k[yý](?:[^\n.]|\.(?=\d)){0,180}|"
-    r"[dđ][aă]ng\s*k[yý]\s*t[uừ](?:[^\n.]|\.(?=\d)){0,180}|"
-    r"t[uừ]\s*\d{1,2}[:h]\d{0,2}\s*ng[aà]y(?:[^\n.]|\.(?=\d)){0,140}|"
-    r"t[uừ]\s*ng[aà]y\s*\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}\s*[dđ][eế]n(?:[^\n.]|\.(?=\d)){0,100})",
-    re.I,
-)
-
-
-class _TextExtractor(HTMLParser):
-    def __init__(self):
-        super().__init__()
-        self._skip = 0
-        self.parts = []
-
-    def handle_starttag(self, tag, attrs):
-        if tag.lower() in ("script", "style", "noscript"):
-            self._skip += 1
-        elif tag.lower() in ("p", "br", "li", "tr", "div", "h1", "h2", "h3", "h4"):
-            self.parts.append("\n")
-
-    def handle_endtag(self, tag):
-        if tag.lower() in ("script", "style", "noscript") and self._skip > 0:
-            self._skip -= 1
-
-    def handle_data(self, data):
-        if self._skip == 0:
-            self.parts.append(data)
-
-    def get_text(self):
-        raw = "".join(self.parts)
-        lines = [" ".join(line.split()) for line in raw.splitlines()]
-        return "\n".join(line for line in lines if line)
-
-
-class _ArticleLinkParser(HTMLParser):
-    """Trích danh sách (title, href, context_text) từ trang danh sách thông báo HUNRE."""
-
-    def __init__(self):
-        super().__init__()
-        self._skip = 0
-        self._containers = []
-        self._cur_a = None
-        self.items = []
-
-    def handle_starttag(self, tag, attrs):
-        t = tag.lower()
-        if t in ("script", "style", "noscript"):
-            self._skip += 1
-            return
-        if self._skip > 0:
-            return
-        ad = dict(attrs)
-        if t in ("article", "li", "tr", "div", "p"):
-            self._containers.append({"tag": t, "text": []})
-        if t == "a":
-            href = (ad.get("href") or "").strip()
-            title_attr = (ad.get("title") or "").strip()
-            self._cur_a = {
-                "href": href,
-                "title_attr": title_attr,
-                "text": [],
-                "container": self._containers[-1] if self._containers else None,
-            }
-
-    def handle_endtag(self, tag):
-        t = tag.lower()
-        if t in ("script", "style", "noscript"):
-            if self._skip > 0:
-                self._skip -= 1
-            return
-        if self._skip > 0:
-            return
-        if t == "a" and self._cur_a is not None:
-            a = self._cur_a
-            self._cur_a = None
-            text = " ".join("".join(a["text"]).split()).strip()
-            title = text if len(text) >= len(a["title_attr"]) else a["title_attr"]
-            self.items.append({"title": title, "href": a["href"], "context": "", "_container": a["container"]})
-        if t in ("article", "li", "tr", "div", "p") and self._containers:
-            for idx in range(len(self._containers) - 1, -1, -1):
-                if self._containers[idx]["tag"] == t:
-                    popped = self._containers.pop(idx)
-                    txt = " ".join(" ".join(popped["text"]).split()).strip()
-                    if txt and self._containers:
-                        self._containers[-1]["text"].append(" " + txt)
-                    break
-
-    def handle_data(self, data):
-        if self._skip > 0:
-            return
-        if self._cur_a is not None:
-            self._cur_a["text"].append(data)
-        if self._containers:
-            self._containers[-1]["text"].append(data)
-
-    def get_items(self):
-        for it in self.items:
-            c = it.pop("_container", None)
-            if c is not None:
-                it["context"] = " ".join(" ".join(c["text"]).split()).strip()
-        return self.items
-
-
-def _la_bai_dang_ky_hoc_lai(title):
-    t = _norm(title)
-    if len(t) < 12:
-        return False
-    co_chinh = any(k in t for k in ("hoc lai", "cai thien", "ky phu", "ki phu"))
-    co_ngu_canh = any(k in t for k in ("dang ky", "mo lop", "ke hoach", "thong bao"))
-    if not (co_chinh and co_ngu_canh):
-        return False
-    # Loại trừ bài chỉ là lịch thi hoặc thời khóa biểu
-    if ("lich thi" in t or "thoi khoa bieu" in t) and not any(k in t for k in ("dang ky", "mo lop")):
-        return False
-    return True
-
-
-def parse_danh_sach_web_dao_tao(html_text, base_url=URL_WEB_DAO_TAO):
-    parser = _ArticleLinkParser()
-    parser.feed(html_text or "")
-    out = []
-    seen = set()
-    for it in parser.get_items():
-        title = (it.get("title") or "").strip()
-        href = (it.get("href") or "").strip()
-        if not href or href.startswith(("#", "javascript:", "mailto:", "tel:")):
-            continue
-        if not _la_bai_dang_ky_hoc_lai(title):
-            continue
-        full_url = urljoin(base_url, href)
-        if full_url in seen:
-            continue
-        seen.add(full_url)
-        ctx = it.get("context") or ""
-        m_date = _DATE_RE.search(title) or _DATE_RE.search(ctx)
-        ngay = m_date.group(1) if m_date else ""
-        out.append({"title": title, "url": full_url, "date": ngay, "thoi_gian_dk": ""})
-    return out
-
-
-def trich_xuat_thoi_gian_dang_ky(html_text):
-    parser = _TextExtractor()
-    parser.feed(html_text or "")
-    text = parser.get_text()
-    m = _DK_TIME_RE.search(text)
-    if m:
-        snippet = " ".join(m.group(1).split()).strip(" .,:;-")
-        return snippet[:220]
-    return ""
-
-
-def lay_thong_bao_dang_ky_web(url=URL_WEB_DAO_TAO, timeout=20, fetch_details=False):
-    r = requests.get(url, headers={"User-Agent": UA_WEB}, timeout=timeout)
-    r.raise_for_status()
-    r.encoding = r.encoding or "utf-8"
-    ds = parse_danh_sach_web_dao_tao(r.text, base_url=url)
-    if fetch_details:
-        for item in ds[:5]:
-            try:
-                rd = requests.get(item["url"], headers={"User-Agent": UA_WEB}, timeout=15)
-                rd.raise_for_status()
-                rd.encoding = rd.encoding or "utf-8"
-                tg = trich_xuat_thoi_gian_dang_ky(rd.text)
-                if tg:
-                    item["thoi_gian_dk"] = tg
-                if not item.get("date"):
-                    m = _DATE_RE.search(rd.text)
-                    if m:
-                        item["date"] = m.group(1)
-            except Exception:
-                pass
-    return ds
-
-
-def kiem_tra_dot_web_moi(root_dir, trong_gio_yen_tinh_fn=None, url=URL_WEB_DAO_TAO):
-    path = os.path.join(root_dir, FILE_DOT_WEB)
-    ds = lay_thong_bao_dang_ky_web(url=url, fetch_details=False)
-    map_moi = {it["url"]: it for it in ds if it.get("url")}
-    if not os.path.exists(path):
-        _ghi_json_an_toan(path, map_moi)
-        return []
-    map_cu = _doc_json_an_toan(path, {})
-    moi = [v for k, v in map_moi.items() if k not in map_cu]
-    if not moi:
-        return []
-    if trong_gio_yen_tinh_fn and trong_gio_yen_tinh_fn():
-        return []
-    for item in moi:
-        try:
-            rd = requests.get(item["url"], headers={"User-Agent": UA_WEB}, timeout=15)
-            rd.raise_for_status()
-            rd.encoding = rd.encoding or "utf-8"
-            tg = trich_xuat_thoi_gian_dang_ky(rd.text)
-            if tg:
-                item["thoi_gian_dk"] = tg
-        except Exception:
-            pass
-    merged = dict(map_cu)
-    merged.update(map_moi)
-    if len(merged) > 200:
-        keys = list(merged.keys())[-200:]
-        merged = {k: merged[k] for k in keys}
-    _ghi_json_an_toan(path, merged)
-    return moi
-
-
-# ============================================================
-# C. Canh đợt đăng ký qua API cổng sinh viên (theo từng user)
+# B. Canh đợt đăng ký qua API cổng sinh viên (theo từng user)
 # ============================================================
 
 def _chuan_hoa_hoc_phan_mo(r, loai_dot="dkh", default_kieu=""):
@@ -1389,12 +1166,17 @@ def uoc_luong_don_gia_tc(
     if dg_tu_ky:
         return {"don_gia_tc": _median(dg_tu_ky), "nguon": "api_ky_fallback", "mo_ta": "Tự suy từ học phí kỳ & tổng TC"}
 
-    return {"don_gia_tc": 0, "nguon": "unknown", "mo_ta": "Chưa suy được đơn giá — dùng /dongia <số_tiền>"}
+    return {"don_gia_tc": 0, "nguon": "unknown", "mo_ta": "Chưa suy được tự động"}
 
 
 # ============================================================
-# F. Định dạng báo cáo & thông báo cá nhân hóa
+# F. Định dạng báo cáo & thông báo cá nhân hóa (plain text gọn)
 # ============================================================
+
+def _fmt_tc(tc):
+    val = _to_float(tc, 0.0)
+    return f"{int(val)}TC" if float(val).is_integer() else f"{val:g}TC"
+
 
 def _tim_phi_tham_khao(mon, phi_hp_map):
     if not isinstance(phi_hp_map, dict):
@@ -1407,32 +1189,82 @@ def _tim_phi_tham_khao(mon, phi_hp_map):
     return 0
 
 
+def _lay_phi_hien_thi(mon, don_gia_tc, phi_hp_map=None):
+    phi_api = _tim_phi_tham_khao(mon, phi_hp_map)
+    if phi_api > 0:
+        return phi_api
+    if don_gia_tc > 0 and mon.get("tc", 0) > 0:
+        return tinh_hoc_phi_du_tinh(mon["tc"], don_gia_tc)
+    return 0
+
+
 def _fmt_dong_mon_de_xuat(mon, don_gia_tc, open_map=None, phi_hp_map=None, show_rank=None):
     prefix = f"{show_rank}. " if show_rank is not None else "• "
     ten = mon.get("ten") or mon.get("ma") or "Môn học"
     ma = mon.get("ma") or ""
-    head = f"{prefix}{ten}" + (f" ({ma})" if ma and ma not in ten else "")
-    badges = []
-    if open_map and ma and ma in open_map:
-        kieu = open_map[ma].get("kieu_ten") or ""
-        badges.append(f"🟢 Đang mở ĐK{f' [{kieu}]' if kieu else ''}")
-    if badges:
-        head += " — " + " ".join(badges)
-    lines = [head]
-    info = f"   {mon['tc']} TC | Hiện tại: {mon['diem_chu']} ({mon['diem_4']:.1f})"
+    badge_mo = " 🟢" if (open_map and ma and ma in open_map) else ""
+    tc_txt = _fmt_tc(mon.get("tc", 0))
+    phi = _lay_phi_hien_thi(mon, don_gia_tc, phi_hp_map)
+    phi_txt = f" · ~{_fmt_tien(phi)}" if phi > 0 else ""
+
     if not mon.get("tinh_gpa", True):
-        info += " | Không tính GPA — cần qua môn"
-        lines.append(info)
+        info = f"   {tc_txt} · {mon['diem_chu']} · không tính GPA{phi_txt}"
     else:
-        info += f" | ΔGPA: B+ {mon['delta_b_plus']:+.3f} / A {mon['delta_a']:+.3f}"
-        lines.append(info)
-    phi_api = _tim_phi_tham_khao(mon, phi_hp_map)
-    if phi_api > 0:
-        lines.append(f"   💸 Phí API: {_fmt_tien(phi_api)}")
-    elif don_gia_tc > 0 and mon.get("tc", 0) > 0:
-        hp = tinh_hoc_phi_du_tinh(mon["tc"], don_gia_tc)
-        lines.append(f"   💸 Dự tính (1,5x): {_fmt_tien(hp)}")
-    return "\n".join(lines)
+        info = f"   {tc_txt} · {mon['diem_chu']} → B+ {mon['delta_b_plus']:+.3f} | A {mon['delta_a']:+.3f}{phi_txt}"
+    return f"{prefix}{ten}{badge_mo}\n{info}"
+
+
+def _fmt_danh_sach_cai_thien_gon(top_n, don_gia_tc, open_map=None, phi_hp_map=None):
+    """Hiển thị Ưu tiên cao (D, D+) đánh số và gom nhóm các môn C/C+ trùng thông số."""
+    lines = []
+    uu_tien = [m for m in top_n if m.get("diem_chu") in ("D", "D+")]
+    con_lai = [m for m in top_n if m.get("diem_chu") not in ("D", "D+")]
+
+    rank = 1
+    if uu_tien:
+        lines.append("Ưu tiên cao (D, D+)")
+        for m in uu_tien:
+            lines.append(_fmt_dong_mon_de_xuat(m, don_gia_tc, open_map=open_map, phi_hp_map=phi_hp_map, show_rank=rank))
+            rank += 1
+
+    if con_lai:
+        groups = []
+        group_map = {}
+        for m in con_lai:
+            phi = _lay_phi_hien_thi(m, don_gia_tc, phi_hp_map)
+            key = (
+                m.get("diem_chu", ""),
+                m.get("tc", 0),
+                round(float(m.get("delta_b_plus", 0.0)), 3),
+                round(float(m.get("delta_a", 0.0)), 3),
+                phi,
+            )
+            if key not in group_map:
+                group_map[key] = []
+                groups.append((key, group_map[key]))
+            group_map[key].append(m)
+
+        single_header_shown = bool(uu_tien)
+        for (chu, tc, db, da, phi), members in groups:
+            if len(members) >= 2:
+                if lines:
+                    lines.append("")
+                phi_suf = f" · ~{_fmt_tien(phi)}/môn" if phi > 0 else ""
+                lines.append(f"Nhóm {chu} ({_fmt_tc(tc)} · B+ {db:+.3f} | A {da:+.3f}{phi_suf})")
+                for m in members:
+                    badge_mo = " 🟢" if (open_map and m.get("ma") and m["ma"] in open_map) else ""
+                    lines.append(f"• {m.get('ten') or 'Môn học'}{badge_mo}")
+            else:
+                if not single_header_shown:
+                    if lines:
+                        lines.append("")
+                    lines.append("Gợi ý cải thiện")
+                    single_header_shown = True
+                lines.append(
+                    _fmt_dong_mon_de_xuat(members[0], don_gia_tc, open_map=open_map, phi_hp_map=phi_hp_map, show_rank=rank)
+                )
+                rank += 1
+    return lines
 
 
 def tao_bao_cao_cai_thien(
@@ -1443,7 +1275,7 @@ def tao_bao_cao_cai_thien(
     gpa_muc_tieu=None,
     cfg=None,
 ):
-    """Tạo báo cáo chi tiết /caithien [gpa] gồm lọc GDTC/GDQP, giả lập B+/A và học phí 1,5x."""
+    """Tạo báo cáo gọn /caithien [gpa] gồm lọc GDTC/GDQP, gom nhóm môn C, giả lập B+/A & học phí 1,5x."""
     pt = phan_tich_bang_diem(gpa_data)
     open_map = (dot_state or {}).get("open_map") or {}
     phi_hp_map = (dot_state or {}).get("phi_hp_map") or {}
@@ -1458,127 +1290,106 @@ def tao_bao_cao_cai_thien(
     )
     don_gia_tc = dg_info["don_gia_tc"]
 
-    lines = ["🎯 ĐỀ XUẤT HỌC LẠI / CẢI THIỆN HUNRE", ""]
-    lines.append(f"🎓 GPA hiện tại: {pt['gpa_hien_tai']:.2f} | TC tích lũy: {pt['tc_tich_luy']}")
+    f_all = pt["mon_f_gpa"] + pt["mon_f_khong_gpa"]
+    lines = [f"🎯 Học cải thiện (GPA {pt['gpa_hien_tai']:.2f} · {pt['tc_tich_luy']} TC)"]
+    if not f_all:
+        lines.append("✅ Không nợ môn (F)")
     if don_gia_tc > 0:
         lines.append(
-            f"💰 Đơn giá 1 TC thường: {_fmt_tien(don_gia_tc)} ({dg_info['mo_ta']})\n"
-            f"   Hệ số học lại/cải thiện: 1,5x ({_fmt_tien(don_gia_tc * HE_SO_HOC_LAI)}/TC)"
+            f"💸 Học lại/cải thiện (1,5x): {_fmt_tien(don_gia_tc * HE_SO_HOC_LAI)}/TC (gốc {_fmt_tien(don_gia_tc)})"
         )
     else:
-        lines.append(
-            "💰 Đơn giá 1 TC: Chưa suy được tự động (nhập /dongia 450k để tính học phí 1,5x)."
-        )
-
+        lines.append("💸 Đơn giá: chưa có — /dongia 450k")
     if dot_list:
-        lines.append("")
-        lines.append(f"🟢 Hiện đang có {len(dot_list)} đợt ĐK mở trên cổng SV (gõ /dotdk xem chi tiết).")
+        lines.append(f"🟢 Đang mở {len(dot_list)} đợt ĐK — /dotdk")
 
     # Chế độ GPA mục tiêu
     if gpa_muc_tieu is not None:
         lines.append("")
-        lines.append(f"─── MỤC TIÊU GPA {gpa_muc_tieu:.2f} ───")
-        for nhan, d_moi in (("Nếu đạt B+ (3.5)", 3.5), ("Nếu đạt A (4.0)", 4.0)):
+        lines.append(f"Mục tiêu GPA {gpa_muc_tieu:.2f}")
+        for nhan, d_moi in (("Kịch bản đạt B+ (3.5)", 3.5), ("Kịch bản đạt A (4.0)", 4.0)):
             combo = chon_combo_muc_tieu(pt, gpa_muc_tieu, diem_gia_lap=d_moi, don_gia_tc=don_gia_tc)
             lines.append("")
-            lines.append(f"📌 Kịch bản {nhan}:")
+            lines.append(nhan)
             if combo.get("da_dat_san"):
-                lines.append(f"   ✅ GPA hiện tại ({pt['gpa_hien_tai']:.2f}) đã đạt mục tiêu {gpa_muc_tieu:.2f}!")
+                lines.append(f"✅ GPA hiện tại ({pt['gpa_hien_tai']:.2f}) đã đạt {gpa_muc_tieu:.2f}")
                 continue
             if not combo["ds_chon"]:
-                lines.append("   ⚠️ Không có môn phù hợp để giả lập tăng GPA.")
+                lines.append("⚠️ Không có môn phù hợp để giả lập tăng GPA")
                 continue
             for i, m in enumerate(combo["ds_chon"], 1):
-                tag_mo = " 🟢 Đang mở ĐK" if m.get("ma") and m["ma"] in open_map else ""
-                hp_txt = f" | ~{_fmt_tien(m['hoc_phi'])}" if m.get("hoc_phi", 0) > 0 else ""
+                badge_mo = " 🟢" if (m.get("ma") and m["ma"] in open_map) else ""
+                hp_txt = f" · ~{_fmt_tien(m['hoc_phi'])}" if m.get("hoc_phi", 0) > 0 else ""
                 lines.append(
-                    f"   {i}. {m['ten']} ({m['diem_chu']}, {m['tc']} TC){tag_mo} → {m['delta_chon']:+.3f}{hp_txt}"
+                    f"{i}. {m['ten']} ({m['diem_chu']} · {_fmt_tc(m['tc'])}){badge_mo} → {m['delta_chon']:+.3f}{hp_txt}"
                 )
+            tong_hp_txt = f" · ~{_fmt_tien(combo['hoc_phi'])}" if combo["hoc_phi"] > 0 else ""
             lines.append(
-                f"   ⇒ Tổng: {len(combo['ds_chon'])} môn • {combo['tong_tc']} TC • "
-                f"GPA dự kiến: {combo['gpa_sau']:.2f} ({combo['tong_delta']:+.3f})"
+                f"Tổng: {len(combo['ds_chon'])} môn · {combo['tong_tc']} TC → "
+                f"GPA {combo['gpa_sau']:.2f} ({combo['tong_delta']:+.3f}){tong_hp_txt}"
             )
-            if combo["hoc_phi"] > 0:
-                lines.append(f"   💸 Tổng học phí dự tính (1,5x): {_fmt_tien(combo['hoc_phi'])}")
             if combo.get("mo_rong_c_plus"):
-                lines.append("   ℹ️ Đã tự mở rộng sang môn C+ do nhóm F/D/D+/C chưa đủ.")
+                lines.append("ℹ️ Đã mở rộng sang môn C+")
             if not combo["dat_duoc"]:
-                lines.append(f"   ⚠️ Chưa chạm đủ {gpa_muc_tieu:.2f} ngay cả khi cải thiện toàn bộ môn hiện có.")
+                lines.append(f"⚠️ Chưa chạm đủ {gpa_muc_tieu:.2f} dù cải thiện hết môn hiện có")
 
     # Môn F bắt buộc
-    f_all = pt["mon_f_gpa"] + pt["mon_f_khong_gpa"]
-    lines.append("")
     if f_all:
         tong_tc_f = sum(m["tc"] for m in f_all)
-        lines.append(f"─── 🚨 BẮT BUỘC HỌC LẠI (F): {len(f_all)} môn ({tong_tc_f} TC) ───")
+        hp_f_txt = f" · ~{_fmt_tien(tinh_hoc_phi_du_tinh(tong_tc_f, don_gia_tc))}" if (don_gia_tc > 0 and tong_tc_f > 0) else ""
+        lines.append("")
+        lines.append(f"Bắt buộc học lại (F) · {len(f_all)} môn · {tong_tc_f} TC{hp_f_txt}")
         for m in f_all:
             lines.append(_fmt_dong_mon_de_xuat(m, don_gia_tc, open_map=open_map, phi_hp_map=phi_hp_map))
-        if don_gia_tc > 0 and tong_tc_f > 0:
-            lines.append(f"   👉 Tổng dự tính nhóm F (1,5x): {_fmt_tien(tinh_hoc_phi_du_tinh(tong_tc_f, don_gia_tc))}")
-    else:
-        lines.append("✅ Không có môn nợ (F) nào!")
 
-    # Top môn cải thiện
+    # Top môn cải thiện (gom nhóm môn C trùng thông số)
     ds_ct = pt["mon_cai_thien"]
+    top_n = ds_ct[:10]
     lines.append("")
-    if ds_ct:
-        top_n = ds_ct[:10]
-        lines.append(f"─── 📈 TOP MÔN NÊN CẢI THIỆN (tổng {len(ds_ct)} môn tính GPA) ───")
-        for i, m in enumerate(top_n, 1):
-            lines.append(_fmt_dong_mon_de_xuat(m, don_gia_tc, open_map=open_map, phi_hp_map=phi_hp_map, show_rank=i))
-        if len(ds_ct) > len(top_n):
-            lines.append(f"... và {len(ds_ct) - len(top_n)} môn khác có mức kéo GPA thấp hơn.")
+    if top_n:
+        lines.extend(_fmt_danh_sach_cai_thien_gon(top_n, don_gia_tc, open_map=open_map, phi_hp_map=phi_hp_map))
     else:
-        lines.append("🎉 Không còn môn D/D+/C/C+ nào cần cải thiện!")
+        lines.append("🎉 Không còn môn D/D+/C/C+ nào cần cải thiện")
 
-    if pt["mon_khong_gpa_bo_qua"]:
-        ten_bo = ", ".join(m["ten"] for m in pt["mon_khong_gpa_bo_qua"][:4])
-        if len(pt["mon_khong_gpa_bo_qua"]) > 4:
-            ten_bo += f", +{len(pt['mon_khong_gpa_bo_qua']) - 4} môn"
-        lines.append("")
-        lines.append(f"ℹ️ Đã bỏ qua {len(pt['mon_khong_gpa_bo_qua'])} môn không tính GPA (GDTC/GDQP/ngoài CTĐT): {ten_bo}")
-
+    # Dòng chân gọn
+    so_con_lai = len(ds_ct) - len(top_n)
+    so_bo_qua = len(pt["mon_khong_gpa_bo_qua"])
+    footer = []
+    if so_con_lai > 0 and so_bo_qua > 0:
+        footer.append(f"… +{so_con_lai} môn thấp hơn (bỏ qua {so_bo_qua} môn không tính GPA)")
+    elif so_con_lai > 0:
+        footer.append(f"… +{so_con_lai} môn thấp hơn")
+    elif so_bo_qua > 0:
+        footer.append(f"ℹ️ Bỏ qua {so_bo_qua} môn không tính GPA")
+    footer.append("💡 Combo mục tiêu: /caithien 3.2")
     lines.append("")
-    lines.append("💡 Dùng /caithien 3.2 để lập combo đạt GPA mục tiêu | /dongia <tiền|auto> | /dotdk")
+    lines.extend(footer)
     return "\n".join(lines)
 
 
 def tao_tom_tat_dot_moi(
     dot_moi=None,
-    bai_web_moi=None,
     gpa_data=None,
     taichinh_data=None,
     taichinh_dkh_data=None,
     phi_hp_map=None,
     cfg=None,
 ):
-    """Tạo thông báo cá nhân hóa khi phát hiện đợt mở API hoặc bài web mới."""
+    """Tạo thông báo gọn cá nhân hóa khi phát hiện đợt mở API mới."""
     lines = []
     open_map = {}
 
     if dot_moi:
         for kh in dot_moi:
-            loai_txt = "Đăng ký học (#dangkyhoc)" if kh["loai"] == "dkh" else "Đăng ký nguyện vọng (#nguyenvong)"
-            lines.append(f"📢 {loai_txt}: {kh['ten']}")
-            if kh.get("bat_dau") or kh.get("ket_thuc"):
-                lines.append(f"   ⏰ Thời gian: {kh.get('bat_dau') or '?'} → {kh.get('ket_thuc') or '?'}")
+            loai_tag = "#dangkyhoc" if kh["loai"] == "dkh" else "#nguyenvong"
+            tg = f" ({kh.get('bat_dau') or '?'} → {kh.get('ket_thuc') or '?'})" if (kh.get("bat_dau") or kh.get("ket_thuc")) else ""
             hps = kh.get("hoc_phan") or []
-            if hps:
-                lines.append(f"   📚 Đang mở: {len(hps)} học phần")
+            hp_txt = f" · {len(hps)} HP" if hps else ""
+            lines.append(f"• {loai_tag}: {kh['ten']}{tg}{hp_txt}")
             for hp in hps:
                 if hp.get("ma"):
                     open_map[hp["ma"]] = hp
-            lines.append("")
-
-    if bai_web_moi:
-        for b in bai_web_moi:
-            lines.append(f"🌐 Thông báo Website HUNRE: {b['title']}")
-            if b.get("date"):
-                lines.append(f"   🗓 Ngày đăng: {b['date']}")
-            if b.get("thoi_gian_dk"):
-                lines.append(f"   ⏰ {b['thoi_gian_dk']}")
-            lines.append(f"   🔗 {b['url']}")
-            lines.append("")
+        lines.append("")
 
     if gpa_data is not None:
         pt = phan_tich_bang_diem(gpa_data)
@@ -1591,94 +1402,80 @@ def tao_tom_tat_dot_moi(
         )
         don_gia_tc = dg_info["don_gia_tc"]
 
-        # Đối chiếu môn đang mở khớp bảng điểm
         f_all = pt["mon_f_gpa"] + pt["mon_f_khong_gpa"]
         ung_vien = f_all + pt["mon_cai_thien"]
         khop = [m for m in ung_vien if m.get("ma") and m["ma"] in open_map]
         if khop:
-            lines.append(f"🟢 Môn ĐANG MỞ khớp bảng điểm của bạn ({len(khop)} môn):")
+            lines.append(f"Khớp bảng điểm ({len(khop)} môn):")
             for m in khop[:8]:
-                kieu = open_map[m["ma"]].get("kieu_ten") or ""
-                hp_txt = f" | ~{_fmt_tien(tinh_hoc_phi_du_tinh(m['tc'], don_gia_tc))}" if don_gia_tc > 0 and m["tc"] > 0 else ""
-                lines.append(f"• {m['ten']} ({m['diem_chu']}, {m['tc']} TC){f' [{kieu}]' if kieu else ''}{hp_txt}")
+                hp_txt = f" · ~{_fmt_tien(tinh_hoc_phi_du_tinh(m['tc'], don_gia_tc))}" if (don_gia_tc > 0 and m["tc"] > 0) else ""
+                lines.append(f"– {m['ten']} ({m['diem_chu']} · {_fmt_tc(m['tc'])}{hp_txt})")
+            if len(khop) > 8:
+                lines.append(f"… +{len(khop) - 8} môn khác")
             lines.append("")
 
         if f_all:
             tong_tc_f = sum(m["tc"] for m in f_all)
-            hp_f = f" (~{_fmt_tien(tinh_hoc_phi_du_tinh(tong_tc_f, don_gia_tc))})" if don_gia_tc > 0 and tong_tc_f > 0 else ""
-            lines.append(f"🚨 Môn F bắt buộc học lại ({len(f_all)} môn • {tong_tc_f} TC){hp_f}:")
+            hp_f = f" · ~{_fmt_tien(tinh_hoc_phi_du_tinh(tong_tc_f, don_gia_tc))}" if (don_gia_tc > 0 and tong_tc_f > 0) else ""
+            lines.append(f"Bắt buộc học lại (F) · {len(f_all)} môn · {tong_tc_f} TC{hp_f}")
             for m in f_all[:5]:
-                note = " [Không tính GPA]" if not m.get("tinh_gpa", True) else ""
-                lines.append(f"• {m['ten']} ({m['tc']} TC){note}")
+                note = " · không tính GPA" if not m.get("tinh_gpa", True) else ""
+                lines.append(f"• {m['ten']} ({_fmt_tc(m['tc'])}{note})")
             lines.append("")
 
         top_ct = pt["mon_cai_thien"][:5]
         if top_ct:
-            lines.append(f"📈 Top {len(top_ct)} môn nên học cải thiện (GPA hiện tại: {pt['gpa_hien_tai']:.2f}):")
+            lines.append(f"Gợi ý cải thiện (GPA {pt['gpa_hien_tai']:.2f}):")
             for m in top_ct:
-                hp_txt = f" | ~{_fmt_tien(tinh_hoc_phi_du_tinh(m['tc'], don_gia_tc))}" if don_gia_tc > 0 and m["tc"] > 0 else ""
+                hp_txt = f" · ~{_fmt_tien(tinh_hoc_phi_du_tinh(m['tc'], don_gia_tc))}" if (don_gia_tc > 0 and m["tc"] > 0) else ""
                 lines.append(
-                    f"• {m['ten']} ({m['diem_chu']}, {m['tc']} TC) → ΔA {m['delta_a']:+.3f}{hp_txt}"
+                    f"• {m['ten']} ({m['diem_chu']} · {_fmt_tc(m['tc'])}) → A {m['delta_a']:+.3f}{hp_txt}"
                 )
             lines.append("")
 
         if don_gia_tc > 0:
-            lines.append(f"💰 Tạm tính theo đơn giá 1,5x: {_fmt_tien(don_gia_tc * HE_SO_HOC_LAI)}/TC ({dg_info['mo_ta']})")
+            lines.append(f"💸 Học lại/cải thiện (1,5x): {_fmt_tien(don_gia_tc * HE_SO_HOC_LAI)}/TC (gốc {_fmt_tien(don_gia_tc)})")
         else:
-            lines.append("💡 Dùng /dongia <số_tiền> để bot dự tính chính xác học phí 1,5x.")
+            lines.append("💸 Đơn giá: chưa có — /dongia 450k")
     else:
-        lines.append("💡 Gõ /caithien để xem gợi ý môn học lại/cải thiện & học phí dự tính 1,5x.")
+        lines.append("💡 Xem gợi ý môn & học phí: /caithien")
 
     return "\n".join(lines).strip()
 
 
-def format_bao_cao_dot_dk(dot_state, web_list=None, web_err=""):
-    """Định dạng phản hồi lệnh /dotdk (kiểm tra ngay 3 nguồn)."""
+def format_bao_cao_dot_dk(dot_state, gpa_data=None):
+    """Định dạng gọn lệnh /dotdk (chỉ 2 cổng API #dangkyhoc & #nguyenvong)."""
     dot_list = (dot_state or {}).get("dot_list") or []
     errors = (dot_state or {}).get("errors") or {}
-    lines = ["📡 KIỂM TRA ĐỢT ĐĂNG KÝ HỌC / NGUYỆN VỌNG", ""]
+    ung_vien = []
+    if gpa_data is not None and dot_list:
+        pt = phan_tich_bang_diem(gpa_data)
+        ung_vien = pt["mon_f_gpa"] + pt["mon_f_khong_gpa"] + pt["mon_cai_thien"]
 
-    dkh_list = [kh for kh in dot_list if kh["loai"] == "dkh"]
-    nv_list = [kh for kh in dot_list if kh["loai"] == "nv"]
-
-    # Nguồn 1: #dangkyhoc
-    lines.append("─── 1. Cổng #dangkyhoc ───")
-    if dkh_list:
-        for kh in dkh_list:
-            tg = f" ({kh['bat_dau'] or '?'} → {kh['ket_thuc'] or '?'})" if (kh.get("bat_dau") or kh.get("ket_thuc")) else ""
-            lines.append(f"🟢 {kh['ten']}{tg} — {len(kh.get('hoc_phan') or [])} học phần đang mở")
-    elif "dkh" in errors or "ctdt" in errors:
-        lines.append(f"⚠️ Lỗi kiểm tra: {errors.get('dkh') or errors.get('ctdt')}")
-    else:
-        lines.append("⚪ Hiện đang đóng cổng (chưa có đợt mở).")
-
-    # Nguồn 2: #nguyenvong
-    lines.append("")
-    lines.append("─── 2. Cổng #nguyenvong ───")
-    if nv_list:
-        for kh in nv_list:
-            tg = f" ({kh['bat_dau'] or '?'} → {kh['ket_thuc'] or '?'})" if (kh.get("bat_dau") or kh.get("ket_thuc")) else ""
-            lines.append(f"🟢 {kh['ten']}{tg} — {len(kh.get('hoc_phan') or [])} học phần")
-    elif "nv" in errors or "ctdt" in errors:
-        lines.append(f"⚠️ Lỗi kiểm tra: {errors.get('nv') or errors.get('ctdt')}")
-    else:
-        lines.append("⚪ Hiện đang đóng cổng (chưa có đợt mở).")
-
-    # Nguồn 3: Website
-    lines.append("")
-    lines.append("─── 3. Website Đào tạo HUNRE ───")
-    if web_err:
-        lines.append(f"⚠️ Lỗi tải website: {web_err}")
-    elif web_list:
-        for b in web_list[:5]:
-            ngay = f" [{b['date']}]" if b.get("date") else ""
-            lines.append(f"• {b['title']}{ngay}")
-            if b.get("thoi_gian_dk"):
-                lines.append(f"  ⏰ {b['thoi_gian_dk']}")
-            lines.append(f"  🔗 {b['url']}")
-    else:
-        lines.append("⚪ Chưa thấy thông báo học lại / cải thiện / kỳ phụ mới.")
+    lines = ["📡 Trạng thái đăng ký học", ""]
+    for loai, nhan in (("dkh", "#dangkyhoc"), ("nv", "#nguyenvong")):
+        plans = [kh for kh in dot_list if kh.get("loai") == loai]
+        if plans:
+            lines.append(f"• {nhan}: 🟢 Đang mở ({len(plans)} đợt)")
+            for kh in plans:
+                tg = f" ({kh['bat_dau'] or '?'} → {kh['ket_thuc'] or '?'})" if (kh.get("bat_dau") or kh.get("ket_thuc")) else ""
+                hps = kh.get("hoc_phan") or []
+                hp_txt = f" · {len(hps)} HP" if hps else ""
+                lines.append(f"  {kh['ten']}{tg}{hp_txt}")
+                if ung_vien and hps:
+                    ma_set = {hp["ma"] for hp in hps if hp.get("ma")}
+                    khop = [m for m in ung_vien if m.get("ma") and m["ma"] in ma_set]
+                    if khop:
+                        lines.append(f"  Khớp bảng điểm ({len(khop)} môn):")
+                        for m in khop[:8]:
+                            lines.append(f"  – {m['ten']} ({m['diem_chu']} · {_fmt_tc(m['tc'])})")
+                        if len(khop) > 8:
+                            lines.append(f"  … +{len(khop) - 8} môn khác")
+        elif loai in errors or "ctdt" in errors:
+            lines.append(f"• {nhan}: ⚠️ Lỗi ({errors.get(loai) or errors.get('ctdt')})")
+        else:
+            lines.append(f"• {nhan}: ⚪ Đang đóng")
 
     lines.append("")
-    lines.append("💡 Bot tự canh API mỗi 15 phút, website mỗi 60 phút và sẽ báo ngay khi có đợt mới (ngoài 23h–06h).")
+    lines.append("⏱ Tự canh cổng SV mỗi 15 phút (im lặng 23h–06h)")
     return "\n".join(lines)

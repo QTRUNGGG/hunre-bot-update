@@ -45,7 +45,6 @@ CHUCNANG_ID = "458922CCB7064213A3D94F7511852261"
 CHUONGTRINH_ID = "__CHUONGTRINH_ID__"
 KEY_TEN_MON = "P.DAOTAO_HOCPHAN_TEN||CASEWHENCT.DAOTAO_HOCPHAN_IDISNULLTHEN'(NGOAICHUONGTRINH)'ELSE''END"
 PHUT_CHECK_API = 15
-PHUT_CHECK_WEB = 60
 GIO_BAT_DAU_NHAC = 24
 GIO_YEN_TINH_BAT_DAU = 23
 GIO_YEN_TINH_KET_THUC = 6
@@ -405,7 +404,7 @@ def gui_telegram(noi_dung, queue_on_fail=False):
         try:
             r = requests.post(
                 f"https://api.telegram.org/bot{TELE_TOKEN}/sendMessage",
-                json={"chat_id": TELE_CHAT_ID, "text": chunk, "reply_markup": kb},
+                json={"chat_id": TELE_CHAT_ID, "text": chunk, "reply_markup": kb, "disable_web_page_preview": True},
                 timeout=15,
             )
             if not r.ok:
@@ -1053,29 +1052,6 @@ def _kiem_tra_dot_dk_user():
     return f"ĐK Học: {so_dot} đợt{suffix}"
 
 
-def _gui_thong_bao_web_moi(bai_web_moi, ds_users):
-    if not bai_web_moi:
-        return
-    for cid in ds_users:
-        try:
-            with _chuyen_user(cid):
-                gpa_data = None
-                try:
-                    gpa_data = lay_du_lieu_gpa()
-                except Exception:
-                    pass
-                tc_data, tc_dkh_data = _lay_du_lieu_phu_caithien()
-                noi_dung = caithien_mod.tao_tom_tat_dot_moi(
-                    bai_web_moi=bai_web_moi,
-                    gpa_data=gpa_data,
-                    taichinh_data=tc_data,
-                    taichinh_dkh_data=tc_dkh_data,
-                )
-                thong_bao("📢 THÔNG BÁO ĐỢT HỌC LẠI / KỲ PHỤ MỚI!", noi_dung)
-        except Exception as e:
-            print(f"[{time.strftime('%H:%M:%S')}] Lỗi báo tin web user {cid}: {e}")
-
-
 def xu_ly_lenh(raw_text):
     parts = str(raw_text or "").strip().split(maxsplit=1)
     cmd = parts[0].lower().split("@")[0] if parts else ""
@@ -1091,7 +1067,7 @@ def xu_ly_lenh(raw_text):
             "• /gpa — Xem GPA kỳ & tích lũy\n"
             "• /caithien [gpa] — Đề xuất môn học lại / cải thiện, giả lập GPA & học phí 1,5x\n"
             "• /dongia [tiền | auto] — Xem/cài đơn giá 1 tín chỉ thường\n"
-            "• /dotdk — Kiểm tra ngay đợt đăng ký học / nguyện vọng (API cổng SV + Website HUNRE)\n"
+            "• /dotdk — Kiểm tra đợt đăng ký học / nguyện vọng (cổng SV)\n"
             "• /hocphi — Xem công nợ học phí\n"
             "• /thanhtoan — Tạo mã QR thanh toán BIDV\n"
             "• /login <msv> <mk> — Đăng nhập tài khoản riêng\n"
@@ -1177,7 +1153,7 @@ def xu_ly_lenh(raw_text):
                 taichinh_dkh_data=tc_dkh_data,
                 tc_theo_ky=tc_theo_ky,
             )
-            prefix = "✅ Đã chuyển về chế độ tự suy đơn giá.\n" if mode == "auto" else "💰 ĐƠN GIÁ TÍN CHỈ HIỆN TẠI\n"
+            prefix = "✅ Đã chuyển về chế độ tự suy đơn giá.\n" if mode == "auto" else "💰 Đơn giá tín chỉ\n"
             if info["don_gia_tc"] > 0:
                 dg = info["don_gia_tc"]
                 gui_telegram(
@@ -1190,8 +1166,7 @@ def xu_ly_lenh(raw_text):
             else:
                 gui_telegram(
                     f"{prefix}"
-                    f"• {info['mo_ta']}\n\n"
-                    "💡 Cài thủ công: /dongia 450k hoặc /dongia 450.000"
+                    "• Chưa suy được tự động — cài tay: /dongia 450k hoặc /dongia 450.000"
                 )
         except Exception as e:
             gui_telegram(f"⚠️ Lỗi cấu hình đơn giá: {e}")
@@ -1199,13 +1174,13 @@ def xu_ly_lenh(raw_text):
         try:
             ct_id = _lay_ctdt_hoac_cap_nhat()
             dot_state = caithien_mod.lay_trang_thai_dot_api(goi_api, USER_ID, ct_id)
-            web_list = []
-            web_err = ""
-            try:
-                web_list = caithien_mod.lay_thong_bao_dang_ky_web(fetch_details=True)
-            except Exception as we:
-                web_err = str(we)
-            gui_telegram(caithien_mod.format_bao_cao_dot_dk(dot_state, web_list, web_err))
+            gpa_data = None
+            if dot_state.get("dot_list"):
+                try:
+                    gpa_data = lay_du_lieu_gpa()
+                except Exception:
+                    gpa_data = None
+            gui_telegram(caithien_mod.format_bao_cao_dot_dk(dot_state, gpa_data=gpa_data))
         except Exception as e:
             gui_telegram(f"⚠️ Lỗi kiểm tra đợt đăng ký: {e}")
     elif cmd == "/thanhtoan":
@@ -1351,7 +1326,7 @@ def _gui_tele_rieng(chat_id, text, queue_on_fail=False):
         try:
             r = requests.post(
                 f"https://api.telegram.org/bot{TELE_TOKEN}/sendMessage",
-                json={"chat_id": str(chat_id), "text": chunk, "reply_markup": kb},
+                json={"chat_id": str(chat_id), "text": chunk, "reply_markup": kb, "disable_web_page_preview": True},
                 timeout=15,
             )
             if not r.ok:
@@ -2313,7 +2288,6 @@ if __name__ == "__main__":
     threading.Thread(target=_dong_bo_menu_lenh, daemon=True).start()
     threading.Thread(target=lang_nghe_telegram, daemon=True).start()
     lan_check_api = 0
-    lan_check_web = 0
     loi_cong_lien_tiep = 0
     da_bao_cong_sap = False
     cong_sap_tu = 0.0
@@ -2323,7 +2297,6 @@ if __name__ == "__main__":
             if not _dang_bao_tri():
                 now_ts = time.time()
                 den_gio_api = (now_ts - lan_check_api >= PHUT_CHECK_API * 60)
-                den_gio_web = (now_ts - lan_check_web >= PHUT_CHECK_WEB * 60)
                 ds_users = list(_tat_ca_users().keys())
                 ok_cnt, err_cnt = 0, 0
                 loi_khong_phai_mk = False
@@ -2399,15 +2372,6 @@ if __name__ == "__main__":
                                 loi_khong_phai_mk = True
                             _USER_STATUS[cid] = {"ok": False, "time": time.time(), "err": str(e)}
                         print(f"[{time.strftime('%H:%M:%S')}] Lỗi user {cid}: {e}")
-                if den_gio_web:
-                    try:
-                        moi_web = caithien_mod.kiem_tra_dot_web_moi(ROOT_DIR, _trong_gio_yen_tinh)
-                        if moi_web:
-                            print(f"[{time.strftime('%H:%M:%S')}] Web HUNRE | Phát hiện {len(moi_web)} bài đăng ký mới")
-                            _gui_thong_bao_web_moi(moi_web, ds_users)
-                    except Exception as e:
-                        print(f"[{time.strftime('%H:%M:%S')}] Lỗi kiểm tra web HUNRE: {e}")
-                    lan_check_web = time.time()
                 if den_gio_api:
                     lan_check_api = time.time()
                     _LAST_CHECK_TIME = lan_check_api
