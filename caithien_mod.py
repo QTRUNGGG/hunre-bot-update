@@ -430,8 +430,10 @@ def lay_thoi_gian_dang_ky_ca_nhan(api, uid):
     action = "DKH_ThongTin_MH/DSA4FSkuKAYoIC8FIC8mCjgCIA8pIC8P"
     payload = {
         "action": action,
+        "func": "pkg_dangkyhoc_thongtin.LayThoiGianDangKyCaNhan",
         "iM": KEY_AD,
         "strChucNang_Id": CHUCNANG_IDS["TRACUU"],
+        "strDaoTao_ThoiGianDaoTao_Id": "",
         "strQLSV_NguoiHoc_Id": uid,
         "strNguoiThucHien_Id": uid,
     }
@@ -445,6 +447,7 @@ def lay_ds_kehoach_dang_ky_ca_nhan(api, uid, thoigian_id):
     action = "DKH_ThongTin_MH/DSA4BRIKJAkuICIpBSAvJgo4AiAPKSAv"
     payload = {
         "action": action,
+        "func": "pkg_dangkyhoc_thongtin.LayDSKeHoachDangKyCaNhan",
         "iM": KEY_AD,
         "strChucNang_Id": CHUCNANG_IDS["TRACUU"],
         "strDaoTao_ThoiGianDaoTao_Id": str(thoigian_id or ""),
@@ -467,6 +470,7 @@ def lay_ket_qua_dang_ky_lhp(api, uid, ct_id, kh_id, thoigian_id):
         "strDaoTao_ChuongTrinh_Id": str(ct_id or ""),
         "strDangKy_KeHoachDangKy_Id": str(kh_id or ""),
         "strDaoTao_ThoiGianDaoTao_Id": str(thoigian_id or ""),
+        "strDaoTao_HocPhan_Id": "",
         "strQLSV_NguoiHoc_Id": uid,
         "strNguoiThucHien_Id": uid,
     }
@@ -1265,15 +1269,18 @@ def suy_don_gia_tu_tracuu(api, uid, ct_id, gpa_data=None, force_refresh=False, c
                 if kieu_ma != "HOCDI" and kieu_id != KIEUHOC_HOCDI_ID:
                     continue
 
-                phi_goc = _lay_so(r, ("PHIBANDAU", "PHIGOC", "HOCPHIGOC", "DONGIA_TONG", "TONGPHI"), 0.0)
-                phi_dong = _lay_so(r, ("PHIPHAIDONG", "SOTIEN", "PHAINOP", "HOCPHI", "THANHTIEN"), 0.0)
+                phi_temp = _lay_so(r, ("TEMP_PHIPHAIDONG", "PHIPHAIDONG", "PHIBANDAU", "PHIGOC", "HOCPHIGOC"), 0.0)
+                phi_sau = _lay_so(r, ("PHISAUKHITRUMIEN", "SOTIEN", "PHAINOP", "HOCPHI", "THANHTIEN"), 0.0)
                 mien = _lay_so(r, ("TEMP_PHIDUOCMIEN", "PHIDUOCMIEN"), 0.0)
-                if phi_goc > 0:
-                    phi_co_so = phi_goc
-                elif mien > 0:
-                    phi_co_so = phi_dong + mien
+                if phi_temp > 0:
+                    if mien > 0 and phi_sau > 0 and abs(phi_temp - phi_sau) < 1:
+                        phi_co_so = phi_temp + mien
+                    else:
+                        phi_co_so = phi_temp
+                elif phi_sau > 0:
+                    phi_co_so = phi_sau + max(0.0, mien)
                 else:
-                    phi_co_so = phi_dong
+                    phi_co_so = 0.0
                 if phi_co_so <= 0:
                     continue
 
@@ -1285,7 +1292,7 @@ def suy_don_gia_tu_tracuu(api, uid, ct_id, gpa_data=None, force_refresh=False, c
                 if tc <= 0:
                     continue
 
-                unit = int(round(phi_co_so / tc))
+                unit = int(round((phi_co_so / tc) / 1000.0)) * 1000
                 if TRACUU_MIN_DON_GIA <= unit <= TRACUU_MAX_DON_GIA:
                     unit_prices.append(unit)
 
