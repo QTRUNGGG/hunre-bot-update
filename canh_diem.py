@@ -44,6 +44,9 @@ def _setup_logging():
         return log
     log.setLevel(logging.INFO)
     log.propagate = False
+    if os.environ.get("HUNRE_TESTING") == "1":
+        log.addHandler(logging.NullHandler())
+        return log
     fmt = common.VNFormatter("[%(asctime)s] %(levelname)s: %(message)s")
     fh = RotatingFileHandler(
         str(LOG_FILE),

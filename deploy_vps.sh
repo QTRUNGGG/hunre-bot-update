@@ -7,58 +7,82 @@ BRANCH="${BRANCH:-main}"
 
 cd "$SCRIPT_DIR"
 
-echo ">>> [1/5] Kiểm tra cấu hình ngoài code (config.json)..."
-if [ ! -f "$SCRIPT_DIR/config.json" ]; then
-    python3 - "$SCRIPT_DIR" << 'PYEOF'
+echo ">>> [1/5] Kiểm tra & bổ sung cấu hình ngoài code (config.json)..."
+python3 - "$SCRIPT_DIR" << 'PYEOF'
 import json, os, re, sys
 from pathlib import Path
 
 root = Path(sys.argv[1])
-candidates = [root / "canh_diem.py", root / "canh_diem.py.bak", Path.home() / "canh_diem.py", Path.home() / "canh_diem.py.bak"]
-texts = []
-for p in candidates:
-    if p.exists():
-        try:
-            texts.append(p.read_text(encoding="utf-8", errors="ignore"))
-        except OSError:
-            pass
+out = root / "config.json"
+cfg = {}
+if out.exists():
+    try:
+        loaded = json.loads(out.read_text(encoding="utf-8"))
+        if isinstance(loaded, dict):
+            cfg = loaded
+    except Exception:
+        cfg = {}
 
 def valid(v):
     v = str(v or "").strip()
     return bool(v) and not (v.startswith("__") and v.endswith("__"))
 
-def grab(name):
-    for t in texts:
-        m = re.search(rf'^{name}\s*=\s*["\']([^"\']*)["\']', t, re.M)
-        if m and valid(m.group(1)):
-            return m.group(1).strip()
-        if name == "TELE_TOKEN":
-            m2 = re.search(r'return\s+["\'](\d+:[A-Za-z0-9_-]+)["\']', t)
-            if m2 and valid(m2.group(1)):
-                return m2.group(1).strip()
-    return ""
+need_tok = not valid(cfg.get("TELE_TOKEN") or cfg.get("tele_token"))
+need_cid = not valid(cfg.get("ADMIN_CHAT_ID") or cfg.get("admin_chat_id") or cfg.get("TELE_CHAT_ID") or cfg.get("tele_chat_id"))
+need_uid = not valid(cfg.get("USER_ID") or cfg.get("user_id"))
+need_ct = not valid(cfg.get("CHUONGTRINH_ID") or cfg.get("chuongtrinh_id"))
 
-tok = grab("TELE_TOKEN")
-cid = grab("ADMIN_CHAT_ID") or grab("TELE_CHAT_ID")
-uid = grab("USER_ID")
-ct = grab("CHUONGTRINH_ID")
+if need_tok or need_cid or need_uid or need_ct:
+    candidates = [root / "canh_diem.py", root / "canh_diem.py.bak", Path.home() / "canh_diem.py", Path.home() / "canh_diem.py.bak"]
+    texts = []
+    for p in candidates:
+        if p.exists():
+            try:
+                texts.append(p.read_text(encoding="utf-8", errors="ignore"))
+            except OSError:
+                pass
 
-if tok and cid:
-    cfg = {
-        "TELE_TOKEN": tok,
-        "ADMIN_CHAT_ID": cid,
-        "USER_ID": uid,
-        "CHUONGTRINH_ID": ct,
-        "BG_WORKERS": 3,
-        "CMD_WORKERS": 4,
-        "PHUT_CHECK_API": 15,
-    }
-    out = root / "config.json"
-    out.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    os.chmod(out, 0o600)
-    print("Đã tự động trích cấu hình cũ sang config.json (chmod 600).")
+    def grab(name):
+        for t in texts:
+            m = re.search(rf'^{name}\s*=\s*["\']([^"\']*)["\']', t, re.M)
+            if m and valid(m.group(1)):
+                return m.group(1).strip()
+            if name == "TELE_TOKEN":
+                m2 = re.search(r'return\s+["\'](\d+:[A-Za-z0-9_-]+)["\']', t)
+                if m2 and valid(m2.group(1)):
+                    return m2.group(1).strip()
+        return ""
+
+    changed = False
+    if need_tok:
+        tok = grab("TELE_TOKEN")
+        if tok:
+            cfg["TELE_TOKEN"] = tok
+            changed = True
+    if need_cid:
+        cid = grab("ADMIN_CHAT_ID") or grab("TELE_CHAT_ID")
+        if cid:
+            cfg["ADMIN_CHAT_ID"] = cid
+            changed = True
+    if need_uid:
+        uid = grab("USER_ID")
+        if uid:
+            cfg["USER_ID"] = uid
+            changed = True
+    if need_ct:
+        ct = grab("CHUONGTRINH_ID")
+        if ct:
+            cfg["CHUONGTRINH_ID"] = ct
+            changed = True
+
+    if changed:
+        cfg.setdefault("BG_WORKERS", 3)
+        cfg.setdefault("CMD_WORKERS", 4)
+        cfg.setdefault("PHUT_CHECK_API", 15)
+        out.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        os.chmod(out, 0o600)
+        print("Đã tự động bổ sung cấu hình cũ vào config.json (chmod 600).")
 PYEOF
-fi
 
 echo ">>> [2/5] Cập nhật mã nguồn từ Git ($BRANCH)..."
 if [ -d "$SCRIPT_DIR/.git" ]; then
@@ -97,7 +121,7 @@ fi
 echo ">>> [4/5] Kiểm tra cú pháp & chạy unit test..."
 "$PY" -m py_compile common.py auth_mod.py tkb_mod.py caithien_mod.py canh_diem.py
 if [ -d "$SCRIPT_DIR/tests" ]; then
-    "$PY" -m unittest discover -s "$SCRIPT_DIR/tests" -q
+    HUNRE_TESTING=1 "$PY" -m unittest discover -s "$SCRIPT_DIR/tests" -q
 fi
 
 SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
@@ -118,7 +142,7 @@ if [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1; then
     SUDO="sudo"
 fi
 
-if command -v systemctl >/dev/null 2>&1 && systemctl list-unit-files | grep -q "^${SERVICE_NAME}\.service"; then
+if command -v systemctl >/dev/null 2>&1 && ( [ -f "$SERVICE_FILE" ] || systemctl cat "${SERVICE_NAME}.service" >/dev/null 2>&1 ); then
     $SUDO systemctl restart "$SERVICE_NAME"
     sleep 2
     $SUDO systemctl --no-pager -l status "$SERVICE_NAME" | head -n 20 || true
