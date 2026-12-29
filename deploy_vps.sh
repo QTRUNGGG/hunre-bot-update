@@ -77,13 +77,16 @@ echo ">>> [3/5] Kiểm tra môi trường Python & thư viện..."
 if [ -x "$SCRIPT_DIR/.venv/bin/python" ]; then
     PY="$SCRIPT_DIR/.venv/bin/python"
     PIP="$SCRIPT_DIR/.venv/bin/pip"
+elif [ -x "$SCRIPT_DIR/venv/bin/python" ]; then
+    PY="$SCRIPT_DIR/venv/bin/python"
+    PIP="$SCRIPT_DIR/venv/bin/pip"
 else
     PY="$(command -v python3)"
     PIP="$(command -v pip3 || true)"
 fi
 
 if [ -f "$SCRIPT_DIR/requirements.txt" ]; then
-    if [ -x "$SCRIPT_DIR/.venv/bin/pip" ]; then
+    if [ -x "$SCRIPT_DIR/.venv/bin/pip" ] || [ -x "$SCRIPT_DIR/venv/bin/pip" ]; then
         "$PIP" install -q -r "$SCRIPT_DIR/requirements.txt"
     elif [ -n "${PIP:-}" ]; then
         "$PIP" install -q --break-system-packages -r "$SCRIPT_DIR/requirements.txt" 2>/dev/null || \
