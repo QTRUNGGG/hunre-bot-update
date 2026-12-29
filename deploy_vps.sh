@@ -100,7 +100,13 @@ if [ -d "$SCRIPT_DIR/tests" ]; then
     "$PY" -m unittest discover -s "$SCRIPT_DIR/tests" -q
 fi
 
-if [ ! -f "$SCRIPT_DIR/config.json" ] && [ -z "${TELE_TOKEN:-}" ]; then
+SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
+HAS_SYSTEMD_ENV=0
+if [ -f "$SERVICE_FILE" ] && grep -Eq 'TELE_TOKEN|EnvironmentFile' "$SERVICE_FILE" 2>/dev/null; then
+    HAS_SYSTEMD_ENV=1
+fi
+
+if [ ! -f "$SCRIPT_DIR/config.json" ] && [ -z "${TELE_TOKEN:-}" ] && [ "$HAS_SYSTEMD_ENV" -eq 0 ]; then
     echo "⚠️  Chưa có config.json! Hãy tạo từ mẫu trước khi chạy:"
     echo "    cp config.example.json config.json && chmod 600 config.json && nano config.json"
     exit 1
