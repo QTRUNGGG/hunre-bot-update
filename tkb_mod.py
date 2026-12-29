@@ -1,76 +1,43 @@
-import json
 import logging
-import os
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from pathlib import Path
 
-try:
-    from zoneinfo import ZoneInfo
-    VN_TZ = ZoneInfo("Asia/Ho_Chi_Minh")
-except Exception:
-    VN_TZ = timezone(timedelta(hours=7))
+import common
 
-
-def now_vn():
-    return datetime.now(VN_TZ)
-
-
+VN_TZ = common.VN_TZ
+now_vn = common.now_vn
 logger = logging.getLogger("hunre_bot")
 BASE_DIR = Path(__file__).resolve().parent
 
 
-def _path(filename):
-    return Path(BASE_DIR) / filename
+def _path(filename, base_dir=None):
+    return Path(base_dir if base_dir is not None else BASE_DIR) / filename
 
 
-KEY_AD = "AzzSystem"
+KEY_AD = common.KEY_AD
 CHUCNANG_TKB_ID = "B46109CD333D4E3DAC50D43E8607ED46"
 GIO_BAO_LICH_MAI = 21
-GIO_YEN_TINH_BAT_DAU = 23
-GIO_YEN_TINH_KET_THUC = 6
+GIO_YEN_TINH_BAT_DAU = common.GIO_YEN_TINH_BAT_DAU
+GIO_YEN_TINH_KET_THUC = common.GIO_YEN_TINH_KET_THUC
 PHUT_NHAC_HOC = 45
 FILE_TKB = "tkb_cu.json"
 FILE_NHAC_HOC = "nhac_hoc.json"
 THU_VN = ["Thứ 2", "Thứ 3", "Thứ 4", "Thứ 5", "Thứ 6", "Thứ 7", "Chủ nhật"]
 
-
-def _to_int(v, default=0):
-    try:
-        return int(float(v))
-    except (ValueError, TypeError):
-        return default
+_to_int = common.to_int
 
 
 def _doc_json_an_toan(path, default=None):
-    fallback = {} if default is None else default
-    p = Path(path)
-    if not p.exists():
-        return fallback
-    try:
-        with open(p, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        return data if isinstance(data, type(fallback)) else fallback
-    except Exception as e:
-        logger.warning("[TKB JSON] Lỗi đọc %s: %s", p, e)
-        return fallback
+    return common.doc_json_an_toan(path, default=default, log_prefix="[TKB JSON]")
 
 
 def _ghi_json_an_toan(path, data):
-    p = Path(path)
-    tmp = Path(f"{p}.tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
-        f.flush()
-    os.replace(tmp, p)
+    common.ghi_json_an_toan(path, data)
 
 
 def trong_gio_yen_tinh(now=None):
-    dt = now_vn() if now is None else (now.astimezone(VN_TZ) if now.tzinfo else now)
-    gio = dt.hour
-    if GIO_YEN_TINH_BAT_DAU > GIO_YEN_TINH_KET_THUC:
-        return gio >= GIO_YEN_TINH_BAT_DAU or gio < GIO_YEN_TINH_KET_THUC
-    return GIO_YEN_TINH_BAT_DAU <= gio < GIO_YEN_TINH_KET_THUC
+    return common.trong_gio_yen_tinh(now, GIO_YEN_TINH_BAT_DAU, GIO_YEN_TINH_KET_THUC)
 
 
 def khoang_tuan(offset=0):
@@ -264,12 +231,22 @@ def key_tkb(x):
     )
 
 
-def kiem_tra_tkb(api, uid, thong_bao):
+def _cap_nhat_empty_streak(nhac_path, streak):
+    nhac = _doc_json_an_toan(nhac_path, {"bao_mai": "", "da_nhac": {}})
+    if not isinstance(nhac.get("da_nhac"), dict):
+        nhac["da_nhac"] = {}
+    if int(nhac.get("tkb_empty_streak") or 0) != streak:
+        nhac["tkb_empty_streak"] = streak
+        _ghi_json_an_toan(nhac_path, nhac)
+
+
+def kiem_tra_tkb(api, uid, thong_bao, base_dir=None):
     t0_dau, t0_cuoi = khoang_tuan(0)
     t1_dau, t1_cuoi = khoang_tuan(1)
     ds = lay_tkb_khoang(api, uid, t0_dau, t0_cuoi) + lay_tkb_khoang(api, uid, t1_dau, t1_cuoi)
     map_moi = {key_tkb(x): x for x in ds if isinstance(x, dict)}
-    tkb_path = _path(FILE_TKB)
+    tkb_path = _path(FILE_TKB, base_dir)
+    nhac_path = _path(FILE_NHAC_HOC, base_dir)
     if not tkb_path.exists():
         _ghi_json_an_toan(tkb_path, map_moi)
         return f"TKB: {len(map_moi)}"
@@ -290,6 +267,7 @@ def kiem_tra_tkb(api, uid, thong_bao):
         elif _chu_ky_lich(map_cu[k]) != _chu_ky_lich(item):
             thay_doi.append(f"✏️ [ĐỔI LỊCH/PHÒNG - {item.get('NGAYHOC', '?')}]\n{dinh_dang_tkb(item)}")
 
+    bi_huy = []
     for k, cu in map_cu.items():
         if k in map_moi or not isinstance(cu, dict) or cu.get("PHANLOAI") == "LICHTHI":
             continue
@@ -298,21 +276,38 @@ def kiem_tra_tkb(api, uid, thong_bao):
         except ValueError:
             continue
         if dt_cu >= now and t0_dau <= dt_cu.date() <= t1_cuoi:
-            thay_doi.append(f"🗑 [HỦY/RÚT LỊCH - {cu.get('NGAYHOC', '?')}]\n{dinh_dang_tkb(cu)}")
+            bi_huy.append(f"🗑 [HỦY/RÚT LỊCH - {cu.get('NGAYHOC', '?')}]\n{dinh_dang_tkb(cu)}")
+
+    # Chống báo giả hủy toàn bộ lịch khi API HUNRE tạm trả rỗng []
+    if not map_moi and bi_huy:
+        nhac = _doc_json_an_toan(nhac_path, {"bao_mai": "", "da_nhac": {}})
+        streak = int(nhac.get("tkb_empty_streak") or 0) + 1
+        if streak < 2:
+            _cap_nhat_empty_streak(nhac_path, streak)
+            logger.warning("[TKB] API trả rỗng tạm thời khi vẫn còn %s buổi sắp tới (lần %s/2)", len(bi_huy), streak)
+            return f"TKB: 0 (chờ xác nhận rỗng {streak}/2)"
+    elif map_moi:
+        if nhac_path.exists():
+            _cap_nhat_empty_streak(nhac_path, 0)
+
+    thay_doi.extend(bi_huy)
 
     if thay_doi:
         if trong_gio_yen_tinh(now):
             return f"TKB: {len(map_moi)} (chờ hết giờ yên tĩnh)"
-        thong_bao("Cập nhật TKB HUNRE!", "\n\n".join(thay_doi))
-        _ghi_json_an_toan(tkb_path, map_moi)
+        ok = thong_bao("Cập nhật TKB HUNRE!", "\n\n".join(thay_doi))
+        if ok is not False:
+            _ghi_json_an_toan(tkb_path, map_moi)
+            if not map_moi and nhac_path.exists():
+                _cap_nhat_empty_streak(nhac_path, 0)
     elif map_moi != map_cu:
         _ghi_json_an_toan(tkb_path, map_moi)
     return f"TKB: {len(map_moi)}"
 
 
-def kiem_tra_nhac_tkb(gui_tele, thong_bao):
-    tkb_path = _path(FILE_TKB)
-    nhac_path = _path(FILE_NHAC_HOC)
+def kiem_tra_nhac_tkb(gui_tele, thong_bao, base_dir=None):
+    tkb_path = _path(FILE_TKB, base_dir)
+    nhac_path = _path(FILE_NHAC_HOC, base_dir)
     if not tkb_path.exists():
         return
     now = now_vn()
@@ -327,7 +322,10 @@ def kiem_tra_nhac_tkb(gui_tele, thong_bao):
         nhac["da_nhac"] = {}
 
     co_sua = False
-    da_nhac_sach = {k: v for k, v in nhac["da_nhac"].items() if k in map_tkb}
+    da_nhac_sach = {
+        rk: v for rk, v in nhac["da_nhac"].items()
+        if str(rk).split("|", 1)[0] in map_tkb
+    }
     if len(da_nhac_sach) != len(nhac["da_nhac"]):
         nhac["da_nhac"] = da_nhac_sach
         co_sua = True
@@ -345,28 +343,35 @@ def kiem_tra_nhac_tkb(gui_tele, thong_bao):
         if ds_mai:
             tom_tat = _dem_loai_buoi(ds_mai)
             sub = f" ({tom_tat})" if tom_tat else ""
-            gui_tele(
-                f"🌙 LỊCH NGÀY MAI{sub}\n"
-                f"{THU_VN[ngay_mai.weekday()]} • {ngay_mai.strftime('%d/%m/%Y')}\n\n"
-                + gom_nhom_tkb(ds_mai)
-            )
-        nhac["bao_mai"] = hom_nay_str
-        co_sua = True
+            ok_mai = gui_tele(f"🌙 LỊCH NGÀY MAI{sub}\n\n" + gom_nhom_tkb(ds_mai))
+            if ok_mai is not False:
+                nhac["bao_mai"] = hom_nay_str
+                co_sua = True
+        else:
+            nhac["bao_mai"] = hom_nay_str
+            co_sua = True
 
     da_nhac = nhac["da_nhac"]
     for k, x in map_tkb.items():
-        if not isinstance(x, dict) or x.get("PHANLOAI") == "LICHTHI" or k in da_nhac:
+        if not isinstance(x, dict) or x.get("PHANLOAI") == "LICHTHI":
             continue
         try:
             dt = parse_dt_lich(x)
         except ValueError:
             continue
+        rem_key = f"{k}|{dt.strftime('%Y%m%d%H%M')}"
+        if rem_key in da_nhac:
+            continue
         con_lai = (dt - now).total_seconds()
         if 0 < con_lai <= PHUT_NHAC_HOC * 60:
             phut = max(1, int(con_lai // 60))
-            thong_bao("⏰ SẮP ĐẾN GIỜ HỌC!", f"{dinh_dang_tkb(x)}\n\n⏳ Còn khoảng {phut} phút nữa vào lớp!")
-            da_nhac[k] = int(time.time())
-            co_sua = True
+            ok_nhac = thong_bao(
+                "⏰ SẮP ĐẾN GIỜ HỌC!",
+                f"{dinh_dang_tkb(x)}\n\n⏳ Còn khoảng {phut} phút nữa vào lớp!",
+            )
+            if ok_nhac is not False:
+                da_nhac[rem_key] = int(time.time())
+                co_sua = True
 
     if co_sua:
         _ghi_json_an_toan(nhac_path, nhac)

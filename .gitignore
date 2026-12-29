@@ -1,0 +1,37 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+
+# Secrets & runtime configuration
+config.json
+.env
+acc.json
+cookie.txt
+jwt.txt
+userid.txt
+auth_alert.txt
+users.json
+users/
+
+# Runtime state & logs
+diem_cu.json
+diem_chu.json
+lichthi_cu.json
+nhac_thi.json
+tkb_cu.json
+nhac_hoc.json
+nhac_tkb.json
+hocphi_da_biet.json
+caithien_cfg.json
+dot_dkh_api_cu.json
+pending_msg.json
+baotri.json
+*.log
+log_diem.txt*
+*.bak
+*.tmp
+.bot.lock
+.restart_cid

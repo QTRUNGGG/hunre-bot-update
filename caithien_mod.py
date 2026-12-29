@@ -4,29 +4,25 @@ import json
 import logging
 import os
 import re
+import threading
 import time
-import unicodedata
 from collections import Counter
-from datetime import datetime, timedelta, timezone
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-try:
-    from zoneinfo import ZoneInfo
-    VN_TZ = ZoneInfo("Asia/Ho_Chi_Minh")
-except Exception:
-    VN_TZ = timezone(timedelta(hours=7))
+import common
 
+VN_TZ = common.VN_TZ
 logger = logging.getLogger("hunre_bot")
 ROOT_DIR = Path(__file__).resolve().parent
 BASE_DIR = ROOT_DIR
 
 
-def _path(filename):
-    return Path(BASE_DIR) / filename
+def _path(filename, base_dir=None):
+    return Path(base_dir if base_dir is not None else BASE_DIR) / filename
 
 
-KEY_AD = "AzzSystem"
+KEY_AD = common.KEY_AD
 HE_SO_HOC_LAI = 1.5
 
 API_BASES = {
@@ -58,7 +54,7 @@ FILE_DOT_API = "dot_dkh_api_cu.json"
 RAW_SAMPLE_LOG = ROOT_DIR / "caithien_raw_samples.log"
 MAX_RAW_LOG_BYTES = 256 * 1024
 
-KEY_TEN_MON = "P.DAOTAO_HOCPHAN_TEN||CASEWHENCT.DAOTAO_HOCPHAN_IDISNULLTHEN'(NGOAICHUONGTRINH)'ELSE''END"
+KEY_TEN_MON = common.KEY_TEN_MON
 
 THANG_DIEM_CHU = {
     "A": 4.0,
@@ -111,66 +107,19 @@ TU_KHOA_LOAI_TRU_HOC_PHI = (
 MIN_DON_GIA_TC = 50_000
 MAX_DON_GIA_TC = 5_000_000
 
-
-def bo_dau_vn(s):
-    s = str(s or "").replace("đ", "d").replace("Đ", "D")
-    s = unicodedata.normalize("NFD", s)
-    return "".join(c for c in s if unicodedata.category(c) != "Mn")
-
-
-def _norm(s):
-    return " ".join(bo_dau_vn(s).lower().split())
-
-
-def _to_int(v, default=0):
-    try:
-        return int(float(v))
-    except (ValueError, TypeError):
-        return default
-
-
-def _to_float(v, default=0.0):
-    try:
-        if isinstance(v, str):
-            v = v.strip().replace(",", ".")
-        return float(v)
-    except (ValueError, TypeError):
-        return default
-
-
-def _fmt_tien(v):
-    try:
-        return f"{int(round(float(v or 0))):,}".replace(",", ".") + "đ"
-    except Exception:
-        return str(v or 0)
+bo_dau_vn = common.bo_dau_vn
+_norm = common.norm_text
+_to_int = common.to_int
+_to_float = common.to_float
+_fmt_tien = common.fmt_tien
 
 
 def _doc_json_an_toan(path, default=None):
-    fallback = {} if default is None else default
-    p = Path(path)
-    if not p.exists():
-        return fallback
-    try:
-        with open(p, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        return data if isinstance(data, type(fallback)) else fallback
-    except Exception as e:
-        logger.warning("[CaiThien JSON] Lỗi đọc %s: %s", p, e)
-        return fallback
+    return common.doc_json_an_toan(path, default=default, log_prefix="[CaiThien JSON]")
 
 
 def _ghi_json_an_toan(path, data, mode=0o600):
-    p = Path(path)
-    tmp = Path(f"{p}.tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
-        f.flush()
-    os.replace(tmp, p)
-    if mode is not None:
-        try:
-            os.chmod(p, mode)
-        except OSError:
-            pass
+    common.ghi_json_an_toan(path, data, mode=mode)
 
 
 _META_TABLE_KEYWORDS = ("thongtinchung", "tonghop", "thongke", "paging", "meta", "header", "count")
@@ -265,14 +214,7 @@ def _la_co_sai_ro_rang(v):
 # ============================================================
 
 _LOGGED_RAW_SAMPLES = set()
-
-
-class _VNFormatter(logging.Formatter):
-    def formatTime(self, record, datefmt=None):
-        dt = datetime.fromtimestamp(record.created, tz=VN_TZ)
-        if datefmt:
-            return dt.strftime(datefmt)
-        return dt.strftime("%Y-%m-%d %H:%M:%S")
+_RAW_LOG_LOCK = threading.Lock()
 
 
 def _get_raw_sample_logger():
@@ -286,7 +228,7 @@ def _get_raw_sample_logger():
             backupCount=1,
             encoding="utf-8",
         )
-        handler.setFormatter(_VNFormatter("[%(asctime)s] %(message)s"))
+        handler.setFormatter(common.VNFormatter("[%(asctime)s] %(message)s"))
         raw_logger.addHandler(handler)
         try:
             os.chmod(RAW_SAMPLE_LOG, 0o600)
@@ -295,20 +237,35 @@ def _get_raw_sample_logger():
     return raw_logger
 
 
+def dong_raw_sample_logger():
+    with _RAW_LOG_LOCK:
+        raw_logger = logging.getLogger("hunre_bot.raw_samples")
+        for h in list(raw_logger.handlers):
+            try:
+                h.flush()
+                h.close()
+            except Exception:
+                pass
+            raw_logger.removeHandler(h)
+
+
 def _log_raw_sample_once(tag, rows):
-    if not rows or tag in _LOGGED_RAW_SAMPLES:
+    if not rows:
         return
-    _LOGGED_RAW_SAMPLES.add(tag)
-    try:
-        sample = json.dumps(rows[0], ensure_ascii=False)[:1000]
-        logger.info("[CaiThien RAW:%s] %s", tag, sample)
-    except Exception as e:
-        logger.warning("[CaiThien RAW:%s] (lỗi serialize: %s)", tag, e)
-        return
-    try:
-        _get_raw_sample_logger().info("[CaiThien RAW:%s] %s", tag, sample)
-    except Exception:
-        pass
+    with _RAW_LOG_LOCK:
+        if tag in _LOGGED_RAW_SAMPLES:
+            return
+        _LOGGED_RAW_SAMPLES.add(tag)
+        try:
+            sample = json.dumps(rows[0], ensure_ascii=False)[:1000]
+            logger.info("[CaiThien RAW:%s] %s", tag, sample)
+        except Exception as e:
+            logger.warning("[CaiThien RAW:%s] (lỗi serialize: %s)", tag, e)
+            return
+        try:
+            _get_raw_sample_logger().info("[CaiThien RAW:%s] %s", tag, sample)
+        except Exception:
+            pass
 
 
 def lay_ctdt_dkh(api, uid):
@@ -806,17 +763,17 @@ def _luu_dot_api_summary(dot_list, keep_prefixes=None, old_map=None):
     return data
 
 
-def luu_moc_dot_api(map_moi):
-    _ghi_json_an_toan(_path(FILE_DOT_API), map_moi)
+def luu_moc_dot_api(map_moi, base_dir=None):
+    _ghi_json_an_toan(_path(FILE_DOT_API, base_dir), map_moi)
 
 
-def kiem_tra_dot_api_user(api, uid, ct_id, trong_gio_yen_tinh_fn=None, persist_on_new=True):
+def kiem_tra_dot_api_user(api, uid, ct_id, trong_gio_yen_tinh_fn=None, persist_on_new=True, base_dir=None):
     """So sánh đợt mở API hiện tại với dot_dkh_api_cu.json trong thư mục user."""
     state = lay_trang_thai_dot_api(api, uid, ct_id)
     errors = state["errors"]
     dot_list = state["dot_list"]
 
-    dot_path = _path(FILE_DOT_API)
+    dot_path = _path(FILE_DOT_API, base_dir)
     lan_dau = not dot_path.exists()
     map_cu = {} if lan_dau else _doc_json_an_toan(dot_path, {})
 
@@ -830,7 +787,7 @@ def kiem_tra_dot_api_user(api, uid, ct_id, trong_gio_yen_tinh_fn=None, persist_o
     yen_tinh = bool(trong_gio_yen_tinh_fn and trong_gio_yen_tinh_fn())
 
     if lan_dau and not dot_list and not ("dkh" in errors and "nv" in errors) and "ctdt" not in errors:
-        luu_moc_dot_api({})
+        luu_moc_dot_api({}, base_dir=base_dir)
         return {"moi": [], "hien_tai": [], "open_map": {}, "phi_hp_map": {}, "errors": errors, "ct_id": state["ct_id"]}
 
     if moi and yen_tinh:
@@ -850,9 +807,9 @@ def kiem_tra_dot_api_user(api, uid, ct_id, trong_gio_yen_tinh_fn=None, persist_o
         if moi:
             pending_map = map_moi
             if persist_on_new:
-                luu_moc_dot_api(map_moi)
+                luu_moc_dot_api(map_moi, base_dir=base_dir)
         elif map_moi != map_cu or lan_dau:
-            luu_moc_dot_api(map_moi)
+            luu_moc_dot_api(map_moi, base_dir=base_dir)
 
     out = {
         "moi": moi,
@@ -888,84 +845,8 @@ def la_mon_khong_tinh_gpa(row, ten_mon=""):
 
 
 def _trich_gpa_tich_luy_tu_rs(data):
-    rows = (data.get("rsDiemTrungBinhChung") or []) if isinstance(data, dict) else []
-    if not rows:
-        return None, 0, {}
-
-    def _lan(x):
-        return _to_int(x.get("THUOCTINHLANTINH"))
-
-    def _ky(x):
-        return _to_int(x.get("DAOTAO_THOIGIANDAOTAO_KY") or x.get("HOCKY"))
-
-    def _nam(x):
-        return str(x.get("DAOTAO_THOIGIANDAOTAO_NAMHOC") or x.get("NAMHOC") or "").strip()
-
-    def _loai(x):
-        return str(x.get("LOAIDIEMTRUNGBINH_MA") or "").upper()
-
-    def _pv(x):
-        return str(x.get("PHAMVITONGHOPDIEM_TEN") or "").upper()
-
-    def _thang(x):
-        return str(x.get("THANGDIEM_MA") or "").strip()
-
-    def _diem(x):
-        return _to_float(x.get("DIEMTRUNGBINH"), 0.0)
-
-    base = [x for x in rows if _lan(x) == 0] or rows
-
-    # Tổng hợp số tín chỉ theo từng học kỳ (dùng làm fallback suy đơn giá học phí)
-    tc_theo_ky = {}
-    for x in base:
-        if _pv(x) in ("HOCKY", "KY", "MOTKY"):
-            nam_s = _nam(x)
-            ky_i = _ky(x)
-            tc = _to_int(x.get("TONGSOTINCHI"))
-            if nam_s and ky_i > 0 and tc > 0:
-                tc_theo_ky[(nam_s, ky_i)] = max(tc_theo_ky.get((nam_s, ky_i), 0), tc)
-
-    tong_pool = [x for x in base if _pv(x) in ("TOANKHOA", "CAKHOA") and _diem(x) > 0]
-    if not tong_pool:
-        tong_pool = [x for x in base if _pv(x) == "NHIEUKY" and _diem(x) > 0]
-    tl_pool = (
-        [x for x in tong_pool if "TICHLUY" in _loai(x)]
-        or [x for x in tong_pool if "CHUNG" in _loai(x)]
-        or tong_pool
-    )
-    if not tl_pool:
-        return None, 0, tc_theo_ky
-
-    max_key = max(((_nam(x), _ky(x)) for x in tl_pool), default=("", 0))
-    latest = [x for x in tl_pool if (_nam(x), _ky(x)) == max_key]
-
-    gpa_4 = None
-    for x in latest:
-        if _thang(x) == "4":
-            gpa_4 = _diem(x)
-            break
-    if gpa_4 is None:
-        for x in latest:
-            d = _diem(x)
-            if 0 < d <= 4.0:
-                gpa_4 = d
-                break
-
-    tc_tl = 0
-    for key_tc in ("SOTCTINHTB", "TONGSOTINCHITICHLUY", "SOTCDAT", "TONGSOTINCHI"):
-        tc_tl = max((_to_int(x.get(key_tc)) for x in latest), default=0)
-        if tc_tl > 0:
-            break
-    if tc_tl == 0:
-        for key_tc in ("SOTCTINHTB", "SOTCDAT", "TONGSOTINCHI"):
-            tc_tl = max(
-                (_to_int(x.get(key_tc)) for x in base if _pv(x) in ("TOANKHOA", "CAKHOA", "NHIEUKY")),
-                default=0,
-            )
-            if tc_tl > 0:
-                break
-
-    return gpa_4, tc_tl, tc_theo_ky
+    parsed = common.phan_tich_rs_dtb(data)
+    return parsed["gpa_4"], parsed["tc_tl"], parsed["tc_theo_ky"]
 
 
 def tinh_delta_gpa(tc, diem_cu, diem_moi, tc_tich_luy, la_mon_f=False, gpa_hien_tai=0.0):
@@ -1034,7 +915,7 @@ def phan_tich_bang_diem(data):
             tc = _lay_so(r, ("HOCTRINH", "SOTINCHI", "DAOTAO_HOCPHAN_HOCTRINH", "TONGSOTINCHI", "SO_TC", "TC"), 0.0)
             diem_tk = _lay_str(r, ("DIEM", "DIEMTONGKET", "DIEMTK", "DIEMSO", "DIEM_HP"))
             diem_4 = THANG_DIEM_CHU[chu]
-            nam = _to_int(r.get("NAMHOC") or r.get("DAOTAO_THOIGIANDAOTAO_NAMHOC"))
+            nam = common.parse_nam_hoc(r.get("NAMHOC") or r.get("DAOTAO_THOIGIANDAOTAO_NAMHOC"))
             ky = _to_int(r.get("HOCKY") or r.get("DAOTAO_THOIGIANDAOTAO_KY"))
             lan = _to_int(r.get("LANHOC"), 1)
             khong_gpa = la_mon_khong_tinh_gpa(r, ten)
@@ -1148,16 +1029,46 @@ def phan_tich_bang_diem(data):
     }
 
 
+def _dp_chon_it_tc(items, target_pts, diem_gia_lap):
+    """Quy hoạch động 0/1 Knapsack tìm tập môn ít tín chỉ nhất đạt tối thiểu target_pts điểm quy đổi."""
+    if not items or target_pts <= 1e-9:
+        return []
+    dp = {0: (0.0, 0, 0, ())}
+    for idx, m in enumerate(items):
+        w_i = max(1, int(round(float(m["tc"]) * 10)))
+        v_i = float(m["tc"]) * (float(diem_gia_lap) - float(m["diem_4"]))
+        cp_i = w_i if m.get("diem_chu") == "C+" else 0
+        next_dp = dict(dp)
+        for w, (gain, neg_cp, neg_cnt, idxs) in dp.items():
+            nw = w + w_i
+            cand = (gain + v_i, neg_cp - cp_i, neg_cnt - 1, idxs + (idx,))
+            prev = next_dp.get(nw)
+            if prev is None or cand[:3] > prev[:3]:
+                next_dp[nw] = cand
+        dp = next_dp
+
+    best_key = None
+    best_idxs = ()
+    for w, (gain, neg_cp, neg_cnt, idxs) in dp.items():
+        if gain >= target_pts - 1e-9:
+            rank_key = (w, -neg_cp, -neg_cnt, -gain)
+            if best_key is None or rank_key < best_key:
+                best_key = rank_key
+                best_idxs = idxs
+    return [items[i] for i in best_idxs]
+
+
 def chon_combo_muc_tieu(phan_tich, gpa_muc_tieu, diem_gia_lap=4.0, don_gia_tc=0):
-    """Chọn tham lam combo môn ít tín chỉ/chi phí nhất để chạm GPA mục tiêu."""
+    """Gom môn F bắt buộc trước, sau đó dùng Quy hoạch động chọn combo ít tín chỉ/chi phí nhất đạt GPA mục tiêu."""
     gpa_cur = float(phan_tich.get("gpa_hien_tai") or 0.0)
     tc_cur = float(phan_tich.get("tc_tich_luy") or 0.0)
     muc_tieu = float(gpa_muc_tieu)
+    d_moi = float(diem_gia_lap)
 
     if gpa_cur >= muc_tieu:
         return {
             "muc_tieu": muc_tieu,
-            "diem_gia_lap": diem_gia_lap,
+            "diem_gia_lap": d_moi,
             "ds_chon": [],
             "gpa_sau": gpa_cur,
             "tong_delta": 0.0,
@@ -1169,46 +1080,83 @@ def chon_combo_muc_tieu(phan_tich, gpa_muc_tieu, diem_gia_lap=4.0, don_gia_tc=0)
         }
 
     nhom_f = [m for m in phan_tich.get("mon_f_gpa", []) if m.get("tc", 0) > 0]
-    nhom_ddc = [m for m in phan_tich.get("mon_cai_thien", []) if m.get("diem_chu") in ("D", "D+", "C") and m.get("tc", 0) > 0]
-    nhom_cp = [m for m in phan_tich.get("mon_cai_thien", []) if m.get("diem_chu") == "C+" and m.get("tc", 0) > 0]
+    nhom_ddc = [
+        m for m in phan_tich.get("mon_cai_thien", [])
+        if m.get("diem_chu") in ("D", "D+", "C") and m.get("tc", 0) > 0 and d_moi > float(m.get("diem_4", 0.0))
+    ]
+    nhom_cp = [
+        m for m in phan_tich.get("mon_cai_thien", [])
+        if m.get("diem_chu") == "C+" and m.get("tc", 0) > 0 and d_moi > float(m.get("diem_4", 0.0))
+    ]
 
-    def _eff(m):
-        d = tinh_delta_gpa(m["tc"], m["diem_4"], diem_gia_lap, tc_cur, la_mon_f=m["la_mon_f"], gpa_hien_tai=gpa_cur)
-        return d / float(m["tc"]) if m["tc"] > 0 else 0.0
-
-    # Ưu tiên F -> D/D+/C -> (tự mở rộng C+ nếu chưa đủ)
-    nhom_f.sort(key=lambda m: (-_eff(m), -m["tc"], m["ten"].lower()))
-    nhom_ddc.sort(key=lambda m: (-_eff(m), m["diem_4"], -m["tc"], m["ten"].lower()))
-    nhom_cp.sort(key=lambda m: (-_eff(m), -m["tc"], m["ten"].lower()))
+    nhom_f.sort(
+        key=lambda m: (
+            -tinh_delta_gpa(m["tc"], 0.0, d_moi, tc_cur, la_mon_f=True, gpa_hien_tai=gpa_cur),
+            -m["tc"],
+            m["ten"].lower(),
+        )
+    )
 
     ds_chon = []
-    cur_gpa = gpa_cur
     cur_tc = tc_cur
+    cur_points = gpa_cur * tc_cur
+    cur_gpa = gpa_cur
     mo_rong_c_plus = False
 
-    for pool_name, pool in (("f", nhom_f), ("ddc", nhom_ddc), ("cp", nhom_cp)):
-        if cur_gpa >= muc_tieu - 1e-9:
-            break
-        for m in pool:
-            if cur_gpa >= muc_tieu - 1e-9:
-                break
-            d = tinh_delta_gpa(m["tc"], m["diem_4"], diem_gia_lap, cur_tc, la_mon_f=m["la_mon_f"], gpa_hien_tai=cur_gpa)
-            if not m["la_mon_f"] and d <= 0:
-                continue
-            if pool_name == "cp":
-                mo_rong_c_plus = True
-            if m["la_mon_f"]:
-                cur_tc += float(m["tc"])
-            cur_gpa = max(0.0, min(4.0, cur_gpa + d))
+    # Bước 1: Luôn gom toàn bộ môn F bắt buộc học lại để ra trường
+    for m in nhom_f:
+        tc_m = float(m["tc"])
+        new_tc = cur_tc + tc_m
+        new_points = cur_points + tc_m * d_moi
+        new_gpa = max(0.0, min(4.0, new_points / new_tc)) if new_tc > 0 else d_moi
+        delta = new_gpa - cur_gpa
+        cur_tc = new_tc
+        cur_points = new_points
+        cur_gpa = new_gpa
+        entry = dict(m)
+        entry["delta_chon"] = delta
+        entry["hoc_phi"] = tinh_hoc_phi_du_tinh(m["tc"], don_gia_tc)
+        ds_chon.append(entry)
+
+    # Bước 2: Dùng Quy hoạch động chọn ít tín chỉ nhất trong D/D+/C (mở rộng C+ nếu chưa đủ)
+    if cur_gpa < muc_tieu - 1e-9 and cur_tc > 0:
+        needed_pts = max(0.0, muc_tieu * cur_tc - cur_points)
+        max_ddc = sum(float(m["tc"]) * (d_moi - float(m["diem_4"])) for m in nhom_ddc)
+        if max_ddc >= needed_pts - 1e-9:
+            chosen_imp = _dp_chon_it_tc(nhom_ddc, needed_pts, d_moi)
+        else:
+            pool_all = nhom_ddc + nhom_cp
+            max_all = sum(float(m["tc"]) * (d_moi - float(m["diem_4"])) for m in pool_all)
+            if max_all >= needed_pts - 1e-9:
+                chosen_imp = _dp_chon_it_tc(pool_all, needed_pts, d_moi)
+            else:
+                chosen_imp = list(pool_all)
+
+        chosen_imp.sort(
+            key=lambda m: (
+                -(float(m["tc"]) * (d_moi - float(m["diem_4"]))),
+                m["diem_4"],
+                -m["tc"],
+                m["ten"].lower(),
+            )
+        )
+        mo_rong_c_plus = any(m.get("diem_chu") == "C+" for m in chosen_imp)
+        for m in chosen_imp:
+            tc_m = float(m["tc"])
+            gain_pts = tc_m * (d_moi - float(m["diem_4"]))
+            cur_points += gain_pts
+            new_gpa = max(0.0, min(4.0, cur_points / cur_tc))
+            delta = new_gpa - cur_gpa
+            cur_gpa = new_gpa
             entry = dict(m)
-            entry["delta_chon"] = d
+            entry["delta_chon"] = delta
             entry["hoc_phi"] = tinh_hoc_phi_du_tinh(m["tc"], don_gia_tc)
             ds_chon.append(entry)
 
     tong_tc = sum(m["tc"] for m in ds_chon)
     return {
         "muc_tieu": muc_tieu,
-        "diem_gia_lap": diem_gia_lap,
+        "diem_gia_lap": d_moi,
         "ds_chon": ds_chon,
         "gpa_sau": cur_gpa,
         "tong_delta": cur_gpa - gpa_cur,
@@ -1232,36 +1180,36 @@ def tinh_hoc_phi_du_tinh(so_tc, don_gia_tc, he_so=HE_SO_HOC_LAI):
     return int(round(tc * dg * float(he_so)))
 
 
-def doc_cfg_caithien():
-    return _doc_json_an_toan(_path(FILE_CFG), {})
+def doc_cfg_caithien(base_dir=None):
+    return _doc_json_an_toan(_path(FILE_CFG, base_dir), {})
 
 
-def luu_cfg_caithien(cfg):
+def luu_cfg_caithien(cfg, base_dir=None):
     data = cfg if isinstance(cfg, dict) else {}
-    _ghi_json_an_toan(_path(FILE_CFG), data)
+    _ghi_json_an_toan(_path(FILE_CFG, base_dir), data)
     return data
 
 
-def luu_ctdt_cache(ct_id):
+def luu_ctdt_cache(ct_id, base_dir=None):
     ct_id = str(ct_id or "").strip()
     if not ct_id or ct_id == "__CHUONGTRINH_ID__":
-        return doc_cfg_caithien()
-    cfg = doc_cfg_caithien()
+        return doc_cfg_caithien(base_dir=base_dir)
+    cfg = doc_cfg_caithien(base_dir=base_dir)
     cfg["chuongtrinh_id"] = ct_id
-    return luu_cfg_caithien(cfg)
+    return luu_cfg_caithien(cfg, base_dir=base_dir)
 
 
-def luu_don_gia_thu_cong(don_gia_tc):
-    cfg = doc_cfg_caithien()
+def luu_don_gia_thu_cong(don_gia_tc, base_dir=None):
+    cfg = doc_cfg_caithien(base_dir=base_dir)
     if don_gia_tc is None or int(round(float(don_gia_tc))) <= 0:
         cfg.pop("don_gia_tc", None)
     else:
         cfg["don_gia_tc"] = int(round(float(don_gia_tc)))
-    return luu_cfg_caithien(cfg)
+    return luu_cfg_caithien(cfg, base_dir=base_dir)
 
 
-def doc_don_gia_auto_cache(cfg=None, now_ts=None):
-    cfg = doc_cfg_caithien() if cfg is None else cfg
+def doc_don_gia_auto_cache(cfg=None, now_ts=None, base_dir=None):
+    cfg = doc_cfg_caithien(base_dir=base_dir) if cfg is None else cfg
     if not isinstance(cfg, dict):
         return None
     dg = _to_int(cfg.get("don_gia_auto_tc"), 0)
@@ -1283,40 +1231,40 @@ def doc_don_gia_auto_cache(cfg=None, now_ts=None):
     }
 
 
-def luu_don_gia_auto_cache(don_gia, ky_label=""):
+def luu_don_gia_auto_cache(don_gia, ky_label="", base_dir=None):
     dg = _to_int(don_gia, 0)
     if dg <= 0:
-        return doc_cfg_caithien()
-    cfg = doc_cfg_caithien()
+        return doc_cfg_caithien(base_dir=base_dir)
+    cfg = doc_cfg_caithien(base_dir=base_dir)
     if not isinstance(cfg, dict):
         cfg = {}
     cfg["don_gia_auto_tc"] = dg
     cfg["don_gia_auto_ts"] = int(time.time())
     cfg["don_gia_auto_ky"] = str(ky_label or "").strip()
-    return luu_cfg_caithien(cfg)
+    return luu_cfg_caithien(cfg, base_dir=base_dir)
 
 
-def xoa_don_gia_auto_cache():
-    cfg = doc_cfg_caithien()
+def xoa_don_gia_auto_cache(base_dir=None):
+    cfg = doc_cfg_caithien(base_dir=base_dir)
     if not isinstance(cfg, dict):
         return {}
     cfg.pop("don_gia_auto_tc", None)
     cfg.pop("don_gia_auto_ts", None)
     cfg.pop("don_gia_auto_ky", None)
-    return luu_cfg_caithien(cfg)
+    return luu_cfg_caithien(cfg, base_dir=base_dir)
 
 
-def doc_bat_canh_dk(cfg=None):
-    cfg = doc_cfg_caithien() if cfg is None else cfg
+def doc_bat_canh_dk(cfg=None, base_dir=None):
+    cfg = doc_cfg_caithien(base_dir=base_dir) if cfg is None else cfg
     return bool(isinstance(cfg, dict) and cfg.get("canh_dk") is True)
 
 
-def luu_bat_canh_dk(bat):
-    cfg = doc_cfg_caithien()
+def luu_bat_canh_dk(bat, base_dir=None):
+    cfg = doc_cfg_caithien(base_dir=base_dir)
     if not isinstance(cfg, dict):
         cfg = {}
     cfg["canh_dk"] = bool(bat)
-    return luu_cfg_caithien(cfg)
+    return luu_cfg_caithien(cfg, base_dir=base_dir)
 
 
 def _thoigian_sort_key(row):
@@ -1360,10 +1308,10 @@ def _build_tc_maps_from_gpa(gpa_data):
     return tc_by_ma, tc_by_id
 
 
-def suy_don_gia_tu_tracuu(api, uid, ct_id, gpa_data=None, force_refresh=False, cfg=None):
+def suy_don_gia_tu_tracuu(api, uid, ct_id, gpa_data=None, force_refresh=False, cfg=None, base_dir=None):
     """Tự suy đơn giá 1 TC thường từ lịch sử đăng ký #tracuu (cache 7 ngày theo từng user)."""
     if not force_refresh:
-        cached = doc_don_gia_auto_cache(cfg=cfg)
+        cached = doc_don_gia_auto_cache(cfg=cfg, base_dir=base_dir)
         if cached:
             return cached
     if not uid:
@@ -1461,7 +1409,7 @@ def suy_don_gia_tu_tracuu(api, uid, ct_id, gpa_data=None, force_refresh=False, c
             max_cnt = max(counts.values())
             modes = [val for val, cnt in counts.items() if cnt == max_cnt]
             don_gia = int(modes[0]) if len(modes) == 1 else _median(modes)
-            luu_don_gia_auto_cache(don_gia, tg_label)
+            luu_don_gia_auto_cache(don_gia, tg_label, base_dir=base_dir)
             mo_ta = f"Tự suy từ lịch sử ĐK ({tg_label})" if tg_label else "Tự suy từ lịch sử ĐK"
             return {
                 "don_gia_tc": don_gia,
@@ -1475,24 +1423,29 @@ def suy_don_gia_tu_tracuu(api, uid, ct_id, gpa_data=None, force_refresh=False, c
         len(ky_duyet), so_hocdi, so_thieu_tc, so_ngoai_nguong,
     )
     if force_refresh and not had_error:
-        xoa_don_gia_auto_cache()
+        xoa_don_gia_auto_cache(base_dir=base_dir)
     return None
 
 
 def parse_don_gia(text):
-    """Parse '/dongia' argument: trả về ('auto', None) | ('value', int) | ('error', str)."""
+    """Parse '/dongia' argument: trả về ('show', None) | ('auto', None) | ('value', int) | ('error', str)."""
     raw = str(text or "").strip()
     if not raw:
         return ("show", None)
     n = _norm(raw).replace(" ", "")
-    if n in ("auto", "tudong", "reset", "xoa", "mac dinh", "macdinh"):
+    if n in ("auto", "tudong", "reset", "xoa", "macdinh"):
         return ("auto", None)
 
     s = n
-    for suf in ("vnd", "dong", "d", "/tc", "tc"):
-        if s.endswith(suf):
-            s = s[:-len(suf)]
-    s = s.strip()
+    suffixes = ("/tc", "tc", "vnd", "dong", "d")
+    changed = True
+    while changed:
+        changed = False
+        for suf in suffixes:
+            if s.endswith(suf):
+                s = s[:-len(suf)].strip()
+                changed = True
+                break
 
     mult = 1
     if s.endswith("k"):
@@ -1520,6 +1473,14 @@ def parse_don_gia(text):
 
     if val <= 0:
         return ("error", "Đơn giá tín chỉ phải lớn hơn 0.")
+    if val < MIN_DON_GIA_TC:
+        return (
+            "error",
+            f"Đơn giá quá thấp (tối thiểu {_fmt_tien(MIN_DON_GIA_TC)}/TC). "
+            "Nếu muốn cài 450.000đ, hãy gõ /dongia 450k.",
+        )
+    if val > MAX_DON_GIA_TC:
+        return ("error", f"Đơn giá vượt ngưỡng hợp lý (tối đa {_fmt_tien(MAX_DON_GIA_TC)}/TC).")
     return ("value", val)
 
 
@@ -1607,9 +1568,10 @@ def uoc_luong_don_gia_tc(
     cfg=None,
     tracuu_info=None,
     allow_tracuu_cache=True,
+    base_dir=None,
 ):
     """Suy đơn giá 1 tín chỉ thường theo chuỗi ưu tiên: manual -> #tracuu -> API phí HP -> taichinhapi -> fallback kỳ."""
-    cfg = doc_cfg_caithien() if cfg is None else cfg
+    cfg = doc_cfg_caithien(base_dir=base_dir) if cfg is None else cfg
     if isinstance(cfg, dict):
         dg_tay = _to_int(cfg.get("don_gia_tc"), 0)
         if dg_tay > 0:
@@ -1619,7 +1581,7 @@ def uoc_luong_don_gia_tc(
     if isinstance(tracuu_info, dict) and _to_int(tracuu_info.get("don_gia_tc"), 0) > 0:
         return tracuu_info
     if allow_tracuu_cache:
-        cached = doc_don_gia_auto_cache(cfg=cfg)
+        cached = doc_don_gia_auto_cache(cfg=cfg, base_dir=base_dir)
         if cached:
             return cached
 
@@ -1668,9 +1630,15 @@ def uoc_luong_don_gia_tc(
         if tien > 0 and tc_theo_ky:
             nam_r, ky_r = _trich_nam_ky_tu_row(r)
             if nam_r and ky_r > 0:
+                nam_r_i = common.parse_nam_hoc(nam_r, 0)
                 matched_tc = 0
                 for (n_k, k_k), v_tc in tc_theo_ky.items():
-                    if k_k == ky_r and (nam_r in str(n_k) or str(n_k) in nam_r):
+                    if k_k != ky_r:
+                        continue
+                    n_k_i = common.parse_nam_hoc(n_k, 0)
+                    if (nam_r_i > 0 and n_k_i > 0 and nam_r_i == n_k_i) or (
+                        (nam_r_i == 0 or n_k_i == 0) and str(n_k).strip() == str(nam_r).strip()
+                    ):
                         matched_tc = v_tc
                         break
                 if matched_tc > 0:
@@ -1795,9 +1763,11 @@ def tao_bao_cao_cai_thien(
     gpa_muc_tieu=None,
     cfg=None,
     tracuu_info=None,
+    phan_tich=None,
+    base_dir=None,
 ):
     """Tạo báo cáo gọn /caithien [gpa] gồm lọc GDTC/GDQP, gom nhóm môn C, giả lập B/B+/A & học phí 1,5x."""
-    pt = phan_tich_bang_diem(gpa_data)
+    pt = phan_tich if isinstance(phan_tich, dict) else phan_tich_bang_diem(gpa_data)
     open_map = (dot_state or {}).get("open_map") or {}
     phi_hp_map = (dot_state or {}).get("phi_hp_map") or {}
     dot_list = (dot_state or {}).get("dot_list") or []
@@ -1809,6 +1779,7 @@ def tao_bao_cao_cai_thien(
         phi_hp_map=phi_hp_map,
         cfg=cfg,
         tracuu_info=tracuu_info,
+        base_dir=base_dir,
     )
     don_gia_tc = dg_info["don_gia_tc"]
 
@@ -1901,6 +1872,8 @@ def tao_tom_tat_dot_moi(
     phi_hp_map=None,
     cfg=None,
     tracuu_info=None,
+    phan_tich=None,
+    base_dir=None,
 ):
     """Tạo thông báo gọn cá nhân hóa khi phát hiện đợt mở API mới."""
     lines = []
@@ -1918,8 +1891,8 @@ def tao_tom_tat_dot_moi(
                     open_map[hp["ma"]] = hp
         lines.append("")
 
-    if gpa_data is not None:
-        pt = phan_tich_bang_diem(gpa_data)
+    if gpa_data is not None or isinstance(phan_tich, dict):
+        pt = phan_tich if isinstance(phan_tich, dict) else phan_tich_bang_diem(gpa_data)
         dg_info = uoc_luong_don_gia_tc(
             taichinh_data=taichinh_data,
             taichinh_dkh_data=taichinh_dkh_data,
@@ -1927,6 +1900,7 @@ def tao_tom_tat_dot_moi(
             phi_hp_map=phi_hp_map,
             cfg=cfg,
             tracuu_info=tracuu_info,
+            base_dir=base_dir,
         )
         don_gia_tc = dg_info["don_gia_tc"]
 
@@ -1936,7 +1910,8 @@ def tao_tom_tat_dot_moi(
         if khop:
             lines.append(f"Khớp bảng điểm ({len(khop)} môn):")
             for m in khop[:8]:
-                hp_txt = f" · ~{_fmt_tien(tinh_hoc_phi_du_tinh(m['tc'], don_gia_tc))}" if (don_gia_tc > 0 and m["tc"] > 0) else ""
+                phi = _lay_phi_hien_thi(m, don_gia_tc, phi_hp_map)
+                hp_txt = f" · ~{_fmt_tien(phi)}" if phi > 0 else ""
                 lines.append(f"– {m['ten']} ({m['diem_chu']} · {_fmt_tc(m['tc'])}{hp_txt})")
             if len(khop) > 8:
                 lines.append(f"… +{len(khop) - 8} môn khác")
@@ -1955,7 +1930,8 @@ def tao_tom_tat_dot_moi(
         if top_ct:
             lines.append(f"Gợi ý cải thiện (GPA {pt['gpa_hien_tai']:.2f}):")
             for m in top_ct:
-                hp_txt = f" · ~{_fmt_tien(tinh_hoc_phi_du_tinh(m['tc'], don_gia_tc))}" if (don_gia_tc > 0 and m["tc"] > 0) else ""
+                phi = _lay_phi_hien_thi(m, don_gia_tc, phi_hp_map)
+                hp_txt = f" · ~{_fmt_tien(phi)}" if phi > 0 else ""
                 lines.append(
                     f"• {m['ten']} ({m['diem_chu']} · {_fmt_tc(m['tc'])}) → A {m['delta_a']:+.3f}{hp_txt}"
                 )
@@ -1971,12 +1947,12 @@ def tao_tom_tat_dot_moi(
     return "\n".join(lines).strip()
 
 
-def format_bao_cao_dot_dk(dot_state, gpa_data=None, bat_canh_dk=None):
+def format_bao_cao_dot_dk(dot_state, gpa_data=None, bat_canh_dk=None, base_dir=None):
     """Định dạng gọn lệnh /dotdk (chỉ 2 cổng API #dangkyhoc & #nguyenvong)."""
     dot_list = (dot_state or {}).get("dot_list") or []
     errors = (dot_state or {}).get("errors") or {}
     if bat_canh_dk is None:
-        bat_canh_dk = doc_bat_canh_dk()
+        bat_canh_dk = doc_bat_canh_dk(base_dir=base_dir)
     ung_vien = []
     if gpa_data is not None and dot_list:
         pt = phan_tich_bang_diem(gpa_data)
