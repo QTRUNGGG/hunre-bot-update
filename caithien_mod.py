@@ -1,11 +1,30 @@
 """Module canh đợt đăng ký học lại / cải thiện, dự tính học phí 1,5x & đề xuất môn cải thiện."""
 
 import json
+import logging
 import os
 import re
 import time
 import unicodedata
 from collections import Counter
+from datetime import datetime, timedelta, timezone
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
+
+try:
+    from zoneinfo import ZoneInfo
+    VN_TZ = ZoneInfo("Asia/Ho_Chi_Minh")
+except Exception:
+    VN_TZ = timezone(timedelta(hours=7))
+
+logger = logging.getLogger("hunre_bot")
+ROOT_DIR = Path(__file__).resolve().parent
+BASE_DIR = ROOT_DIR
+
+
+def _path(filename):
+    return Path(BASE_DIR) / filename
+
 
 KEY_AD = "AzzSystem"
 HE_SO_HOC_LAI = 1.5
@@ -36,7 +55,7 @@ TRACUU_CACHE_TTL_SEC = 7 * 86400
 
 FILE_CFG = "caithien_cfg.json"
 FILE_DOT_API = "dot_dkh_api_cu.json"
-RAW_SAMPLE_LOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "caithien_raw_samples.log")
+RAW_SAMPLE_LOG = ROOT_DIR / "caithien_raw_samples.log"
 MAX_RAW_LOG_BYTES = 256 * 1024
 
 KEY_TEN_MON = "P.DAOTAO_HOCPHAN_TEN||CASEWHENCT.DAOTAO_HOCPHAN_IDISNULLTHEN'(NGOAICHUONGTRINH)'ELSE''END"
@@ -128,26 +147,28 @@ def _fmt_tien(v):
 
 def _doc_json_an_toan(path, default=None):
     fallback = {} if default is None else default
-    if not os.path.exists(path):
+    p = Path(path)
+    if not p.exists():
         return fallback
     try:
-        with open(path, "r", encoding="utf-8") as f:
+        with open(p, "r", encoding="utf-8") as f:
             data = json.load(f)
         return data if isinstance(data, type(fallback)) else fallback
     except Exception as e:
-        print(f"[CaiThien JSON] Lỗi đọc {path}: {e}")
+        logger.warning("[CaiThien JSON] Lỗi đọc %s: %s", p, e)
         return fallback
 
 
 def _ghi_json_an_toan(path, data, mode=0o600):
-    tmp = path + ".tmp"
+    p = Path(path)
+    tmp = Path(f"{p}.tmp")
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
         f.flush()
-    os.replace(tmp, path)
+    os.replace(tmp, p)
     if mode is not None:
         try:
-            os.chmod(path, mode)
+            os.chmod(p, mode)
         except OSError:
             pass
 
@@ -246,38 +267,46 @@ def _la_co_sai_ro_rang(v):
 _LOGGED_RAW_SAMPLES = set()
 
 
+class _VNFormatter(logging.Formatter):
+    def formatTime(self, record, datefmt=None):
+        dt = datetime.fromtimestamp(record.created, tz=VN_TZ)
+        if datefmt:
+            return dt.strftime(datefmt)
+        return dt.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _get_raw_sample_logger():
+    raw_logger = logging.getLogger("hunre_bot.raw_samples")
+    if not raw_logger.handlers:
+        raw_logger.setLevel(logging.INFO)
+        raw_logger.propagate = False
+        handler = RotatingFileHandler(
+            str(RAW_SAMPLE_LOG),
+            maxBytes=MAX_RAW_LOG_BYTES,
+            backupCount=1,
+            encoding="utf-8",
+        )
+        handler.setFormatter(_VNFormatter("[%(asctime)s] %(message)s"))
+        raw_logger.addHandler(handler)
+        try:
+            os.chmod(RAW_SAMPLE_LOG, 0o600)
+        except OSError:
+            pass
+    return raw_logger
+
+
 def _log_raw_sample_once(tag, rows):
     if not rows or tag in _LOGGED_RAW_SAMPLES:
         return
     _LOGGED_RAW_SAMPLES.add(tag)
     try:
         sample = json.dumps(rows[0], ensure_ascii=False)[:1000]
-        print(f"[CaiThien RAW:{tag}] {sample}", flush=True)
+        logger.info("[CaiThien RAW:%s] %s", tag, sample)
     except Exception as e:
-        print(f"[CaiThien RAW:{tag}] (lỗi serialize: {e})", flush=True)
+        logger.warning("[CaiThien RAW:%s] (lỗi serialize: %s)", tag, e)
         return
     try:
-        if os.path.exists(RAW_SAMPLE_LOG) and os.path.getsize(RAW_SAMPLE_LOG) > MAX_RAW_LOG_BYTES:
-            keep = MAX_RAW_LOG_BYTES // 2
-            with open(RAW_SAMPLE_LOG, "r+b") as f:
-                f.seek(0, os.SEEK_END)
-                size = f.tell()
-                f.seek(max(0, size - keep))
-                tail = f.read()
-                nl = tail.find(b"\n")
-                if nl != -1 and nl + 1 < len(tail):
-                    tail = tail[nl + 1:]
-                f.seek(0)
-                f.write(tail)
-                f.truncate()
-                f.flush()
-        ts = time.strftime("%Y-%m-%d %H:%M:%S")
-        with open(RAW_SAMPLE_LOG, "a", encoding="utf-8") as f:
-            f.write(f"[{ts}] [CaiThien RAW:{tag}] {sample}\n")
-        try:
-            os.chmod(RAW_SAMPLE_LOG, 0o600)
-        except OSError:
-            pass
+        _get_raw_sample_logger().info("[CaiThien RAW:%s] %s", tag, sample)
     except Exception:
         pass
 
@@ -303,7 +332,7 @@ def lay_ctdt_dkh(api, uid):
                 if val:
                     return val
         except Exception as e:
-            print(f"[CaiThien] lay_ctdt_dkh ({prefix}) lỗi: {e}")
+            logger.warning("[CaiThien] lay_ctdt_dkh (%s) lỗi: %s", prefix, e)
     return ""
 
 
@@ -778,17 +807,18 @@ def _luu_dot_api_summary(dot_list, keep_prefixes=None, old_map=None):
 
 
 def luu_moc_dot_api(map_moi):
-    _ghi_json_an_toan(FILE_DOT_API, map_moi)
+    _ghi_json_an_toan(_path(FILE_DOT_API), map_moi)
 
 
 def kiem_tra_dot_api_user(api, uid, ct_id, trong_gio_yen_tinh_fn=None, persist_on_new=True):
-    """So sánh đợt mở API hiện tại với dot_dkh_api_cu.json trong cwd của user."""
+    """So sánh đợt mở API hiện tại với dot_dkh_api_cu.json trong thư mục user."""
     state = lay_trang_thai_dot_api(api, uid, ct_id)
     errors = state["errors"]
     dot_list = state["dot_list"]
 
-    lan_dau = not os.path.exists(FILE_DOT_API)
-    map_cu = {} if lan_dau else _doc_json_an_toan(FILE_DOT_API, {})
+    dot_path = _path(FILE_DOT_API)
+    lan_dau = not dot_path.exists()
+    map_cu = {} if lan_dau else _doc_json_an_toan(dot_path, {})
 
     keep_prefixes = []
     if "dkh" in errors or "ctdt" in errors:
@@ -1203,12 +1233,12 @@ def tinh_hoc_phi_du_tinh(so_tc, don_gia_tc, he_so=HE_SO_HOC_LAI):
 
 
 def doc_cfg_caithien():
-    return _doc_json_an_toan(FILE_CFG, {})
+    return _doc_json_an_toan(_path(FILE_CFG), {})
 
 
 def luu_cfg_caithien(cfg):
     data = cfg if isinstance(cfg, dict) else {}
-    _ghi_json_an_toan(FILE_CFG, data)
+    _ghi_json_an_toan(_path(FILE_CFG), data)
     return data
 
 
@@ -1343,7 +1373,7 @@ def suy_don_gia_tu_tracuu(api, uid, ct_id, gpa_data=None, force_refresh=False, c
     try:
         tg_rows = lay_thoi_gian_dang_ky_ca_nhan(api, uid)
     except Exception as e:
-        print(f"[CaiThien #tracuu] Lỗi lay_thoi_gian_dang_ky_ca_nhan: {e}", flush=True)
+        logger.warning("[CaiThien #tracuu] Lỗi lay_thoi_gian_dang_ky_ca_nhan: %s", e)
         return None
 
     tg_items = []
@@ -1369,7 +1399,7 @@ def suy_don_gia_tu_tracuu(api, uid, ct_id, gpa_data=None, force_refresh=False, c
             kh_rows = lay_ds_kehoach_dang_ky_ca_nhan(api, uid, tg_id)
         except Exception as e:
             had_error = True
-            print(f"[CaiThien #tracuu] Lỗi lay_ds_kehoach_dang_ky_ca_nhan ({tg_id}): {e}", flush=True)
+            logger.warning("[CaiThien #tracuu] Lỗi lay_ds_kehoach_dang_ky_ca_nhan (%s): %s", tg_id, e)
             continue
 
         unit_prices = []
@@ -1384,7 +1414,7 @@ def suy_don_gia_tu_tracuu(api, uid, ct_id, gpa_data=None, force_refresh=False, c
                 lhp_rows = lay_ket_qua_dang_ky_lhp(api, uid, kh_ct_id, kh_id, tg_id)
             except Exception as e:
                 had_error = True
-                print(f"[CaiThien #tracuu] Lỗi lay_ket_qua_dang_ky_lhp ({tg_id}/{kh_id}): {e}", flush=True)
+                logger.warning("[CaiThien #tracuu] Lỗi lay_ket_qua_dang_ky_lhp (%s/%s): %s", tg_id, kh_id, e)
                 continue
 
             for r in lhp_rows or []:
@@ -1440,9 +1470,9 @@ def suy_don_gia_tu_tracuu(api, uid, ct_id, gpa_data=None, force_refresh=False, c
                 "mo_ta": mo_ta,
             }
 
-    print(
-        f"[CaiThien #tracuu] Không suy được giá (kỳ={len(ky_duyet)}, HOCDI_có_phí={so_hocdi}, thiếu_TC={so_thieu_tc}, ngoài_ngưỡng={so_ngoai_nguong})",
-        flush=True,
+    logger.info(
+        "[CaiThien #tracuu] Không suy được giá (kỳ=%s, HOCDI_có_phí=%s, thiếu_TC=%s, ngoài_ngưỡng=%s)",
+        len(ky_duyet), so_hocdi, so_thieu_tc, so_ngoai_nguong,
     )
     if force_refresh and not had_error:
         xoa_don_gia_auto_cache()
